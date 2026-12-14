@@ -6,7 +6,7 @@ import path from 'node:path';
 
 const BASE = 'http://127.0.0.1:3100/api';
 const MODEL = process.argv[2] || 'claude-haiku-5-5';
-const SANDBOX = path.resolve('C:/Users/QuyetNV/WorkSpace/Personal/projects/sandbox');
+const SANDBOX = path.resolve(import.meta.dirname, '../../projects/sandbox');
 const CTO_USER = 'local-board'; // local_trusted board operator id (seen as responsibleUserId)
 
 async function api(method, route, body) {

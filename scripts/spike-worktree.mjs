@@ -7,8 +7,8 @@ import path from 'node:path';
 
 const BASE = 'http://127.0.0.1:3100/api';
 const MODEL = process.argv[2] || 'claude-haiku-5-5';
-const REPO = path.resolve('C:/Users/QuyetNV/WorkSpace/Personal/projects/sandbox-git');
-const PROJECTS_ROOT = path.resolve('C:/Users/QuyetNV/WorkSpace/Personal/projects');
+const REPO = path.resolve(import.meta.dirname, '../../projects/sandbox-git');
+const PROJECTS_ROOT = path.resolve(import.meta.dirname, '../../projects');
 if (!REPO.startsWith(PROJECTS_ROOT + path.sep)) throw new Error('repo outside projects root');
 
 const api = async (m, r, b) => { const res = await fetch(BASE + r, { method: m, headers: { 'content-type': 'application/json' }, body: b ? JSON.stringify(b) : undefined }); const t = await res.text(); if (!res.ok) throw new Error(`${m} ${r} -> ${res.status} ${t.slice(0, 600)}`); return t ? JSON.parse(t) : null; };

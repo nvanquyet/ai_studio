@@ -8,6 +8,7 @@ and a live console (graph in 2D / 2.5D / 3D) where you approve cards and manage 
 ## Start here (operator guide)
 | I want to... | Read / run |
 |---|---|
+| **Start everything (Windows, only Node 24+ needed)** | double-click `start-studio.cmd`, then open http://127.0.0.1:3200/studio/ and create the owner account |
 | See the company live, approve CTO cards, manage accounts | `pnpm console -- --open` -- [docs/CONSOLE.md](docs/CONSOLE.md) |
 | Choose which login or API key each project / model uses | [docs/ACCOUNTS.md](docs/ACCOUNTS.md), `pnpm accounts list` |
 | Understand how an L2 decision reaches me | [docs/APPROVALS.md](docs/APPROVALS.md) |

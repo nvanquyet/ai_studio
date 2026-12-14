@@ -19,7 +19,7 @@ if (!adapterType) {
   process.exit(2);
 }
 
-const SANDBOX_ROOT = path.resolve('C:/Users/QuyetNV/WorkSpace/Personal/projects/sandbox');
+const SANDBOX_ROOT = path.resolve(import.meta.dirname, '../../projects/sandbox');
 const cwd = path.join(SANDBOX_ROOT, adapterType);
 // path guard: never let a spike agent run outside the sandbox
 if (!path.resolve(cwd).startsWith(SANDBOX_ROOT + path.sep)) throw new Error('cwd outside sandbox');
