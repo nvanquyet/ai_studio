@@ -61,7 +61,7 @@ describe('planSeed', () => {
   it('dedicated subscription accounts point the CLI at their own login directory and blank the API key variable', () => {
     const plan = planSeed(studio, accounts, mkProject(), none, guard);
     const claude = plan.agents.find((a) => a.department === 'qa')!;
-    expect(claude.create.adapterConfig.env).toEqual({ CLAUDE_CONFIG_DIR: 'C:\\Users\\QuyetNV\\WorkSpace\\Personal\\ai-studio\\data\\accounts\\claude-main', ANTHROPIC_API_KEY: '' });
+    expect(claude.create.adapterConfig.env).toEqual({ CLAUDE_CONFIG_DIR: path.resolve(here, '../../../data/accounts/claude-main'), ANTHROPIC_API_KEY: '' });
     const codex = plan.agents.find((a) => a.department === 'engineering')!;
     expect(codex.create.adapterConfig.env).toMatchObject({ CODEX_HOME: expect.stringMatching(/data.accounts.codex-main$/) });
   });
