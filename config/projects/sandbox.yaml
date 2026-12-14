@@ -1,0 +1,10 @@
+version: 1
+id: sandbox
+name: Sandbox (spike and demo project)
+repo: ${PROJECTS}\sandbox
+engine: none
+profile: lean
+build: {}
+test:
+  command: node --version
+assetTools: []

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="console-token" content="__CONSOLE_TOKEN__">
+<title>AI Studio</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="shell.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="brand"><span class="logo"></span><div><b id="company">AI Studio</b><div class="sub">Game studio control</div></div></div>
+    <button id="projectBtn" class="projectbtn" title="Switch project"><span class="pdot"></span><span class="ptext"><b id="pname">No project</b><small id="pmeta"></small></span><span class="caret">&#9662;</span></button>
+    <div id="projectMenu" class="menu" hidden></div>
+    <nav id="nav">
+      <div class="group">Project</div>
+      <a data-tab="dashboard">Overview</a>
+      <a data-tab="graph">Studio view <span class="beta">2D · 2.5D · 3D</span></a>
+      <a data-tab="tasks">Tasks</a>
+      <a data-tab="approvals">Approvals <span id="navCards" class="badge" hidden></span></a>
+      <a data-tab="forecast">Timeline &amp; ETA</a>
+      <a data-tab="org">Team</a>
+      <a data-tab="report">Change report</a>
+      <a data-tab="routines">Routines</a>
+      <div class="group">Company</div>
+      <a data-tab="accounts">Accounts &amp; API keys</a>
+      <a data-tab="usage">Usage &amp; budget</a>
+      <a data-tab="skills">Skills</a>
+      <a data-tab="security">Security</a>
+      <a data-tab="activity">Activity</a>
+      <div class="group">System</div>
+      <a data-tab="projects">All projects</a>
+      <a data-tab="ops">Backup &amp; audit</a>
+      <a data-tab="users">Users &amp; access</a>
+      <a data-tab="paperclip">Paperclip (advanced)</a>
+    </nav>
+    <div class="sidefoot"><span id="live" class="live" title="stream state">connecting</span><span id="me" class="me"></span><button id="logout" class="link">Sign out</button></div>
+  </aside>
+  <div id="content">
+    <header id="top">
+      <div class="crumbs"><span id="crumbProject"></span><span class="sep">/</span><b id="crumbPage"></b></div>
+      <div id="modes" class="seg" title="Graph view mode"><span class="seglabel">View</span>
+        <button data-mode="2d">2D</button><button data-mode="25d" class="on">2.5D</button><button data-mode="3d">3D</button>
+      </div>
+      <div id="chips"></div>
+      <button class="primary" id="newTask">+ New task</button>
+    </header>
+    <div id="banner" hidden></div>
+    <main>
+      <section id="tab-graph" class="tab on">
+        <canvas id="canvas"></canvas>
+        <div id="overlay"></div>
+        <aside id="side">
+          <h3>Waiting for you <span id="cardCount" class="pill"></span></h3>
+          <div id="cards"></div>
+          <h3>Selected</h3>
+          <div id="detail" class="muted">Click a department, agent, issue or card.</div>
+          <div class="legend">
+            <span><i class="dot running"></i>running</span><span><i class="dot idle"></i>idle</span><span><i class="dot waiting"></i>waiting</span><span><i class="dot error"></i>error</span><span><i class="dot off"></i>off in profile</span>
+          </div>
+          <p class="muted small">Drag to rotate (3D) or pan, wheel to zoom, double-click to reset.</p>
+        </aside>
+      </section>
+      <section id="tab-approvals" class="tab"></section>
+      <section id="tab-dashboard" class="tab"></section>
+      <section id="tab-tasks" class="tab"></section>
+      <section id="tab-forecast" class="tab"></section>
+      <section id="tab-org" class="tab"></section>
+      <section id="tab-accounts" class="tab"></section>
+      <section id="tab-usage" class="tab"></section>
+      <section id="tab-routines" class="tab"></section>
+      <section id="tab-security" class="tab"></section>
+      <section id="tab-skills" class="tab"></section>
+      <section id="tab-projects" class="tab"></section>
+      <section id="tab-newproject" class="tab"></section>
+      <section id="tab-ops" class="tab"></section>
+      <section id="tab-report" class="tab"></section>
+      <section id="tab-activity" class="tab"></section>
+      <section id="tab-users" class="tab"></section>
+      <section id="tab-paperclip" class="tab frame"></section>
+    </main>
+  </div>
+</div>
+<div id="toast" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

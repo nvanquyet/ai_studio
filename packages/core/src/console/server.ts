@@ -1,0 +1,454 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { connect as netConnect } from 'node:net';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadConfig, loadRoutines } from '../loader.js';
+import type { LoginState } from '../accountsStatus.js';
+import { asList, PaperclipHttpError, type PaperclipApi } from '../paperclip/client.js';
+import { applyConfigEdit, diskIo, type ConfigEdit } from './configEdit.js';
+import { buildSnapshot, type RawActivity, type RawAgent, type RawApproval, type RawIssue, type RawRoutine, type RawRun, type Snapshot } from './model.js';
+import { buildAccountsView } from './accountsView.js';
+import { readdirSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { ADAPTER_OF_PROVIDER, LOGIN } from '../accountsStatus.js';
+import { collapseVars, pathVarsFor } from '../paths.js';
+import { createAuth } from './auth.js';
+import { ENGINES, createProjectFiles } from './newProject.js';
+import { usageView } from './features.js';
+import { HOME_ENV, defaultSessionDir, isDefaultSession } from '../accounts.js';
+import { runGate } from '../gate/runGate.js';
+import { createIntakeIssue } from '../intake/create.js';
+import { setupProject, studioPaths } from '../seed/projectSetup.js';
+import { seedProjectRoutines } from '../routines/routines.js';
+import { exportAudit, auditFile, auditStatus, listBackups, runBackup } from '../ops/jobs.js';
+import { COMPANY_REPORT, readReport, recordChange, type ChangeEntry } from '../ops/changeReport.js';
+import { costsView, forecastView, hostJobsStatus, orgView, projectsView, resolveWorktreeFile, scanProjectSecrets, securityView, skillsView, tasksList, taskDetail, type FeatureCtx } from './features.js';
+
+export interface ConsoleDeps {
+  api: PaperclipApi;
+  configDir: string;
+  /** the user's home directory (default session folders of the CLIs are offered from it) */
+  homeDir: string;
+  /** current login state of every account; may be slow, the console caches it */
+  loginStates: (secretNames: ReadonlySet<string>) => Promise<Record<string, LoginState>>;
+  /** push the (new) account env to the project's agents. Returns a short human summary. */
+  applyToAgents: (projectId: string) => Promise<string>;
+  now?: () => Date;
+  /** where Paperclip listens (default http://127.0.0.1:3100); proxied under the console's own port */
+  paperclipOrigin?: string;
+  /** where users.json lives; when set the console requires a signed-in user (owner or viewer). Omitted = open (tests, loopback tools). */
+  dataDir?: string;
+}
+
+export interface ConsoleOptions { host?: string; port?: number; pollMs?: number; loginTtlMs?: number }
+export interface ConsoleHandle { server: Server; token: string; origin: string; close(): Promise<void>; port: number }
+
+const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'web');
+const MAX_BODY = 1024 * 1024;
+
+const safeEq = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
+
+/**
+ * The studio console: a small local web server in front of Paperclip. Everything it can do to the company goes through here:
+ * show the live graph, decide CTO cards, edit accounts, store API keys. Bound to loopback; every write needs the per-run token
+ * that only the page it serves can read, and a same-origin Origin header (so another web page cannot drive it).
+ */
+export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {}): Promise<ConsoleHandle> {
+  const host = opts.host ?? '127.0.0.1';
+  const token = randomBytes(24).toString('hex');
+  const now = deps.now ?? (() => new Date());
+  const pollMs = opts.pollMs ?? 2000;
+  const loginTtl = opts.loginTtlMs ?? 60_000;
+
+  const vars = pathVarsFor(deps.configDir);
+  const auth = deps.dataDir ? createAuth(deps.dataDir) : null;
+  let port = opts.port ?? 3200;
+  let allowedHosts = new Set<string>();
+
+  const config = () => {
+    const c = loadConfig(deps.configDir, (d) => readdirSync(d), deps.homeDir);
+    return { ...c, routines: loadRoutines(deps.configDir, c.studio) };
+  };
+
+  const personal = path.resolve(deps.configDir, '..', '..');
+  const aiStudio = path.resolve(deps.configDir, '..');
+  const instanceDir = process.env.PAPERCLIP_INSTANCE_DIR ?? path.join(deps.homeDir, '.paperclip', 'instances', 'default');
+  const ACTOR = 'CTO (console)';
+
+  // ---- Paperclip data ----
+  let companyId: string | null = null;
+  async function company(): Promise<string> {
+    if (companyId) return companyId;
+    const { studio } = config();
+    const c = asList<{ id: string; name: string }>(await deps.api.request('GET', '/companies'), 'companies').find((x) => x.name === studio.company.name);
+    if (!c) throw new Error(`company "${studio.company.name}" not found in Paperclip; run seed first`);
+    return (companyId = c.id);
+  }
+  const list = async <T>(route: string, key?: string): Promise<T[]> => { try { return asList<T>(await deps.api.request('GET', route), key); } catch { return []; } };
+
+  async function collect(projectId: string | null): Promise<Snapshot & { error?: string }> {
+    const cfg = config();
+    const project = cfg.projects.find((p) => p.id === projectId) ?? cfg.projects[0] ?? null;
+    let cid: string;
+    try { cid = await company(); } catch (e) {
+      return { ...buildSnapshot({ studio: cfg.studio, projects: cfg.projects, project, agents: [], issues: [], approvals: [], routines: [], runs: [], activity: [], now: now() }), error: e instanceof Error ? e.message : String(e) };
+    }
+    const [agents, issues, approvals, routines, runs, activity, pcProjects] = await Promise.all([
+      list<RawAgent>(`/companies/${cid}/agents`, 'agents'), list<RawIssue>(`/companies/${cid}/issues?limit=200`, 'issues'),
+      list<RawApproval>(`/companies/${cid}/approvals`, 'approvals'), list<RawRoutine>(`/companies/${cid}/routines`, 'routines'),
+      list<RawRun>(`/companies/${cid}/live-runs`, 'runs'), list<RawActivity>(`/companies/${cid}/activity?limit=12`, 'activity'),
+      list<{ id: string; name: string }>(`/companies/${cid}/projects`, 'projects'),
+    ]);
+    const pc = pcProjects.find((p) => p.name === project?.name);
+    return buildSnapshot({ studio: cfg.studio, projects: cfg.projects, project, agents, issues, approvals, routines, runs, activity, paperclipProjectId: pc?.id ?? null, now: now() });
+  }
+
+  async function fctx(): Promise<FeatureCtx> {
+    const c = config();
+    return { api: deps.api, studio: c.studio, rules: c.rules, accounts: c.accounts, projects: c.projects, personal, aiStudio, instanceDir, companyId: await company(), now: now() };
+  }
+  /** Write an entry to each project's report (or the company report when none). Never throws: a report problem must not undo the action. */
+  const note = (projects: readonly string[], e: Omit<ChangeEntry, 'at' | 'actor'> & { actor?: string }) => {
+    try { for (const p of projects.length ? projects : [COMPANY_REPORT]) recordChange(personal, p === COMPANY_REPORT ? null : p, { at: now(), actor: ACTOR, ...e }); } catch { /* keep going */ }
+  };
+  const projectOfIssue = async (issueId: string | null | undefined): Promise<string[]> => {
+    if (!issueId) return [];
+    try {
+      const i = await deps.api.request<{ projectId?: string | null }>('GET', `/issues/${issueId}`);
+      const cid = await company();
+      const pc = (await list<{ id: string; name: string }>(`/companies/${cid}/projects`, 'projects')).find((x) => x.id === i.projectId);
+      const p = config().projects.find((x) => x.name === pc?.name);
+      return p ? [p.id] : [];
+    } catch { return []; }
+  };
+
+  // ---- login state cache (the claude CLI check takes seconds) ----
+  let loginCache: { at: number; value: Record<string, LoginState> } | null = null;
+  let loginInFlight: Promise<void> | null = null;
+  async function secretNames(): Promise<Set<string>> {
+    try { return new Set((await list<{ name: string }>(`/companies/${await company()}/secrets`, 'secrets')).map((s) => s.name)); } catch { return new Set(); }
+  }
+  async function refreshLogin(force = false): Promise<Record<string, LoginState>> {
+    if (!force && loginCache && Date.now() - loginCache.at < loginTtl) return loginCache.value;
+    if (!loginInFlight) loginInFlight = (async () => { loginCache = { at: Date.now(), value: await deps.loginStates(await secretNames()) }; })().finally(() => { loginInFlight = null; });
+    await loginInFlight;
+    return loginCache!.value;
+  }
+
+  // ---- HTTP plumbing ----
+  const send = (res: ServerResponse, code: number, body: unknown, type = 'application/json; charset=utf-8') => {
+    res.writeHead(code, {
+      'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+    });
+    res.end(typeof body === 'string' ? body : JSON.stringify(body));
+  };
+  const readBody = (req: IncomingMessage) => new Promise<unknown>((resolve, reject) => {
+    let size = 0; const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => { size += c.length; if (size > MAX_BODY) { reject(new Error('body too large')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { reject(new Error('invalid JSON')); } });
+    req.on('error', reject);
+  });
+
+  const hostOk = (req: IncomingMessage) => allowedHosts.has((req.headers.host ?? '').toLowerCase());
+  const writeOk = (req: IncomingMessage) => {
+    const origin = String(req.headers.origin ?? '');
+    return allowedOrigins().has(origin) && safeEq(String(req.headers['x-console-token'] ?? ''), token);
+  };
+  const allowedOrigins = () => new Set([...allowedHosts].map((h) => `http://${h}`));
+
+  // ---- live stream: one poller shared by all browsers ----
+  const clients = new Set<{ res: ServerResponse; project: string | null; last: string }>();
+  let timer: NodeJS.Timeout | null = null;
+  async function tick() {
+    const byProject = new Map<string | null, string>();
+    for (const c of clients) {
+      if (!byProject.has(c.project)) { try { byProject.set(c.project, JSON.stringify(await collect(c.project))); } catch (e) { byProject.set(c.project, JSON.stringify({ error: String(e) })); } }
+      const body = byProject.get(c.project)!;
+      const sig = createHash('sha1').update(body.replace(/"at":"[^"]*"/, '')).digest('hex');
+      if (sig !== c.last) { c.last = sig; c.res.write(`event: snapshot\ndata: ${body}\n\n`); } else c.res.write(': keepalive\n\n');
+    }
+  }
+  const ensureTimer = () => { if (!timer) timer = setInterval(() => { void tick(); }, pollMs); };
+
+  const html = () => readFileSync(path.join(WEB, 'index.html'), 'utf8').replace('__CONSOLE_TOKEN__', token);
+  const STATIC: Record<string, string> = { '/app.js': 'text/javascript; charset=utf-8', '/style.css': 'text/css; charset=utf-8', '/render.js': 'text/javascript; charset=utf-8', '/accounts.js': 'text/javascript; charset=utf-8', '/dom.js': 'text/javascript; charset=utf-8', '/tabs.js': 'text/javascript; charset=utf-8', '/viewers.js': 'text/javascript; charset=utf-8', '/pages.js': 'text/javascript; charset=utf-8', '/shell.css': 'text/css; charset=utf-8', '/login.js': 'text/javascript; charset=utf-8' };
+
+  // ---- one web, one port: everything that is not the console is Paperclip's own UI/API, proxied from here ----
+  // Console: pages under /studio/, its API under /studio-api/. Paperclip: every other path (its UI at "/", its API at "/api", its WebSocket).
+  const upstream = new URL(deps.paperclipOrigin ?? 'http://127.0.0.1:3100');
+  const upstreamHeaders = (req: IncomingMessage) => {
+    const h: Record<string, string | string[] | undefined> = { ...req.headers, host: upstream.host };
+    if (typeof h.origin === 'string') h.origin = upstream.origin;
+    if (typeof h.referer === 'string') h.referer = h.referer.replace(/^https?:\/\/[^/]+/, upstream.origin);
+    return h;
+  };
+  function proxy(req: IncomingMessage, res: ServerResponse) {
+    const pr = httpRequest({ hostname: upstream.hostname, port: upstream.port, method: req.method, path: req.url, headers: upstreamHeaders(req) as never }, (r) => {
+      const h = { ...r.headers }; delete h['x-frame-options'];
+      if (typeof h['content-security-policy'] === 'string') h['content-security-policy'] = h['content-security-policy'].replace(/frame-ancestors[^;]*/i, "frame-ancestors 'self'");
+      res.writeHead(r.statusCode ?? 502, h); r.pipe(res);
+    });
+    pr.on('error', () => { if (!res.headersSent) send(res, 502, { error: `Paperclip is not reachable at ${upstream.origin}` }); else res.destroy(); });
+    req.pipe(pr);
+  }
+
+  const server = createServer(async (req, res) => {
+    try {
+      if (!hostOk(req)) return send(res, 403, { error: 'host not allowed' });
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      let p = url.pathname;
+      const cookie = Object.fromEntries(String(req.headers.cookie ?? '').split(/;\s*/).filter(Boolean).map((c) => { const i = c.indexOf('='); return [c.slice(0, i), c.slice(i + 1)]; }));
+      const me = auth ? auth.who(cookie.studio_sid) : { name: 'local', role: 'owner' as const, createdAt: '' };
+      const setCookie = (sid: string | null) => `studio_sid=${sid ?? ''}; Path=/; HttpOnly; SameSite=Strict${sid ? '; Max-Age=43200' : '; Max-Age=0'}`;
+      if (auth) {
+        if (p === '/studio/login') return send(res, 200, readFileSync(path.join(WEB, 'login.html'), 'utf8'), 'text/html; charset=utf-8');
+        if (p === '/studio/style.css' || p === '/studio/shell.css' || p === '/studio/login.js' || p === '/studio/dom.js') { /* public assets of the login page */ }
+        else if (p.startsWith('/studio-api/auth/')) {
+          const a = p.slice('/studio-api/auth/'.length);
+          if (a === 'state') return send(res, 200, { needsSetup: auth.needsSetup(), user: me });
+          if (req.method !== 'POST' || !allowedOrigins().has(String(req.headers.origin ?? ''))) return send(res, 403, { error: 'same-origin POST required' });
+          const b = (await readBody(req)) as Record<string, string>;
+          const ip = req.socket.remoteAddress ?? '';
+          try {
+            if (a === 'setup') { const r = auth.setup(String(b.name ?? ''), String(b.password ?? '')); res.setHeader('set-cookie', setCookie(r.sid)); return send(res, 200, { ok: true, user: r.user }); }
+            if (a === 'login') { const r = auth.login(String(b.name ?? ''), String(b.password ?? ''), ip); if (!r) return send(res, 401, { error: 'Wrong user name or password.' }); res.setHeader('set-cookie', setCookie(r.sid)); return send(res, 200, { ok: true, user: r.user }); }
+            if (a === 'logout') { auth.logout(cookie.studio_sid); res.setHeader('set-cookie', setCookie(null)); return send(res, 200, { ok: true }); }
+          } catch (e) { return send(res, 422, { error: e instanceof Error ? e.message : String(e) }); }
+          return send(res, 404, { error: 'unknown' });
+        } else if (!me) {
+          const wantsPage = req.method === 'GET' && (p === '/' || p === '/studio/' || String(req.headers.accept ?? '').includes('text/html'));
+          if (wantsPage) { res.writeHead(302, { location: '/studio/login' }); return void res.end(); }
+          return send(res, 401, { error: 'sign in first' });
+        } else if (me.role === 'viewer' && req.method !== 'GET' && req.method !== 'HEAD') return send(res, 403, { error: 'viewers cannot change anything' });
+      }
+      if (p.startsWith('/studio-api/')) p = '/api/' + p.slice('/studio-api/'.length);
+      else if (p === '/studio') { res.writeHead(302, { location: '/studio/' }); return void res.end(); }
+      else if (p === '/studio/') p = '/';
+      else if (p.startsWith('/studio/')) p = p.slice('/studio'.length);
+      else return proxy(req, res);
+      if (req.method === 'GET') {
+        if (p === '/') return send(res, 200, html(), 'text/html; charset=utf-8');
+        if (STATIC[p]) return send(res, 200, readFileSync(path.join(WEB, p.slice(1)), 'utf8'), STATIC[p]);
+        if (p === '/api/snapshot') return send(res, 200, await collect(url.searchParams.get('project')));
+        if (p === '/api/stream') {
+          res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-content-type-options': 'nosniff' });
+          const client = { res, project: url.searchParams.get('project'), last: '' };
+          clients.add(client); ensureTimer();
+          res.write(`event: snapshot\ndata: ${JSON.stringify(await collect(client.project))}\n\n`);
+          req.on('close', () => { clients.delete(client); if (clients.size === 0 && timer) { clearInterval(timer); timer = null; } });
+          return;
+        }
+        if (p === '/api/tasks') return send(res, 200, await tasksList(await fctx(), url.searchParams.get('project')));
+        let g = /^\/api\/tasks\/([A-Za-z0-9-]{3,40})$/.exec(p);
+        if (g) return send(res, 200, await taskDetail(await fctx(), url.searchParams.get('project'), g[1]!));
+        if (p === '/api/task-file') {
+          const f = await fctx(); const ref = url.searchParams.get('issue') ?? '';
+          const issue = await deps.api.request<{ currentExecutionWorkspace?: { cwd: string } | null }>('GET', `/issues/${encodeURIComponent(ref)}`);
+          if (!issue.currentExecutionWorkspace) return send(res, 404, { error: 'task has no workspace' });
+          const file = resolveWorktreeFile(issue.currentExecutionWorkspace.cwd, url.searchParams.get('path') ?? '');
+          void f;
+          res.writeHead(200, { 'content-type': file.mime, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:" });
+          return void res.end(readFileSync(file.abs));
+        }
+        if (p === '/api/me') return send(res, 200, { user: me, auth: !!auth });
+        if (p === '/api/users') return me?.role === 'owner' && auth ? send(res, 200, { users: auth.list() }) : send(res, 403, { error: 'owners only' });
+        if (p === '/api/engines') return send(res, 200, { engines: ENGINES.map((e) => ({ ...e, testCommand: e.testCommand(e.versions[0] ?? '') })), profiles: Object.keys(config().studio.profiles) });
+        if (p === '/api/usage') return send(res, 200, await usageView(await fctx()));
+        if (p === '/api/org') return send(res, 200, await orgView(await fctx(), url.searchParams.get('project')));
+        if (p === '/api/forecast') return send(res, 200, await forecastView(await fctx(), url.searchParams.get('project')));
+        if (p === '/api/security') return send(res, 200, await securityView(await fctx()));
+        if (p === '/api/skills') return send(res, 200, skillsView(await fctx()));
+        if (p === '/api/costs') return send(res, 200, await costsView(await fctx()));
+        if (p === '/api/projects') return send(res, 200, await projectsView(await fctx()));
+        if (p === '/api/ops') {
+          const f = await fctx();
+          return send(res, 200, { backups: listBackups(path.join(personal, 'backups'), now()), audit: auditStatus(auditFile(personal, f.studio.company.name)), hostJobs: hostJobsStatus(personal) });
+        }
+        if (p === '/api/report') {
+          const id = url.searchParams.get('project') ?? '';
+          if (id !== COMPANY_REPORT && !config().projects.some((x) => x.id === id)) return send(res, 404, { error: 'unknown project' });
+          return send(res, 200, readReport(personal, id));
+        }
+        if (p === '/api/accounts') {
+          const cfg = config();
+          const states = await refreshLogin(url.searchParams.get('refresh') === '1');
+          return send(res, 200, { ...buildAccountsView(cfg.studio, cfg.accounts, cfg.projects, states), homeBase: '${DATA}\\accounts' });
+        }
+        return send(res, 404, { error: 'not found' });
+      }
+      if (req.method === 'POST') {
+        if (!writeOk(req)) return send(res, 403, { error: 'missing or wrong console token / origin' });
+        const body = (await readBody(req)) as Record<string, unknown>;
+
+        let m = /^\/api\/approvals\/([0-9a-f-]{36})\/(approve|reject)$/.exec(p);
+        if (m) {
+          const note_ = typeof body.note === 'string' ? body.note.slice(0, 2000) : undefined;
+          let projectIds: string[] = []; let what = m[1]!.slice(0, 8);
+          try { const ap = await deps.api.request<{ payload?: { issueId?: string; issueIdentifier?: string; title?: string } }>('GET', `/approvals/${m[1]}`); projectIds = await projectOfIssue(ap.payload?.issueId); what = ap.payload?.title ?? ap.payload?.issueIdentifier ?? what; } catch { /* report falls back to company */ }
+          const r = await deps.api.request('POST', `/approvals/${m[1]}/${m[2]}`, { decisionNote: note_ ?? null });
+          note(projectIds, { area: 'approval', action: `CTO ${m[2] === 'approve' ? 'approved' : 'sent back'}: ${what}`, details: note_ ? [`note: ${note_}`] : [], design: { status: m[2] === 'approve' ? 'deviates' : 'matches', note: m[2] === 'approve' ? 'the CTO accepted a change to a design area' : 'the design stays as it was' } });
+          return send(res, 200, { ok: true, result: r });
+        }
+        m = /^\/api\/routines\/([0-9a-f-]{36})\/status$/.exec(p);
+        if (m) {
+          if (body.status !== 'active' && body.status !== 'paused') return send(res, 422, { error: 'status must be active or paused' });
+          const rt = await deps.api.request<{ title?: string }>('GET', `/routines/${m[1]}`).catch(() => ({ title: '' }));
+          await deps.api.request('PATCH', `/routines/${m[1]}`, { status: body.status });
+          const pid = /^\[([a-z0-9-]+)\]/.exec(rt.title ?? '')?.[1];
+          note(pid ? [pid] : [], { area: 'routine', action: `routine "${rt.title}" ${body.status === 'active' ? 'resumed' : 'paused'}`, design: { status: 'n/a', note: '' } });
+          return send(res, 200, { ok: true });
+        }
+        if (p === '/api/config') {
+          const r = applyConfigEdit(diskIo(deps.configDir, { readFileSync: (f, e) => readFileSync(f, e), writeFileSync, readdirSync }), body.edit as ConfigEdit, deps.homeDir, vars);
+          if (r.ok) note(r.describe.projects, { area: 'accounts', action: r.describe.action, details: r.describe.details, design: r.describe.design });
+          return send(res, r.ok ? 200 : 422, r);
+        }
+        if (p === '/api/apply') {
+          const id = typeof body.project === 'string' ? body.project : '';
+          if (!config().projects.some((x) => x.id === id)) return send(res, 422, { error: 'unknown project' });
+          const summary = await deps.applyToAgents(id);
+          note([id], { area: 'accounts', action: 'accounts applied to the project\'s agents', details: [summary], design: { status: 'n/a', note: '' } });
+          return send(res, 200, { ok: true, summary });
+        }
+        if (p === '/api/secrets') {
+          // Only secrets that an api_key account names may be written: this endpoint is not a general secret store.
+          const name = typeof body.name === 'string' ? body.name : '';
+          const value = typeof body.value === 'string' ? body.value : '';
+          const allowed = new Set(Object.values(config().accounts.accounts).flatMap((a) => (a.secretRef ? [a.secretRef] : [])));
+          if (!allowed.has(name)) return send(res, 422, { error: `"${name}" is not the secretRef of any api_key account in accounts.yaml` });
+          if (value.length < 8 || value.length > 4096 || /\s/.test(value)) return send(res, 422, { error: 'value does not look like an API key' });
+          const cid = await company();
+          const existing = (await list<{ id: string; name: string }>(`/companies/${cid}/secrets`, 'secrets')).find((s) => s.name === name);
+          if (existing) await deps.api.request('POST', `/secrets/${existing.id}/rotate`, { value });
+          else await deps.api.request('POST', `/companies/${cid}/secrets`, { name, value, description: 'API key set from the studio console' });
+          loginCache = null;
+          note([], { area: 'accounts', action: `API key ${existing ? 'replaced' : 'stored'} in Paperclip secret ${name}`, details: ['the key itself is never written here'], design: { status: 'n/a', note: '' } });
+          return send(res, 200, { ok: true, name, replaced: !!existing }); // the value is never echoed or logged
+        }
+        if (p === '/api/users') {
+          if (me?.role !== 'owner' || !auth) return send(res, 403, { error: 'owners only' });
+          try { if (body.remove) { auth.remove(String(body.remove)); return send(res, 200, { ok: true }); } return send(res, 200, { ok: true, user: auth.add(String(body.name ?? ''), String(body.password ?? ''), body.role === 'owner' ? 'owner' : 'viewer') }); }
+          catch (e) { return send(res, 422, { error: e instanceof Error ? e.message : String(e) }); }
+        }
+        if (p === '/api/projects/create') {
+          const spec = body as unknown as import('./newProject.js').NewProjectSpec;
+          let made;
+          try { made = createProjectFiles({ ...spec, mcp: Array.isArray(spec.mcp) ? spec.mcp : [] }, { configDir: deps.configDir, projectsRoot: vars.PROJECTS, deniedPaths: config().studio.readOnlyReferences, collapse: (p) => collapseVars(p, vars) }); }
+          catch (e) { return send(res, 422, { error: e instanceof Error ? e.message : String(e) }); }
+          const steps = [...made.lines];
+          try {
+            const cfg2 = loadConfig(deps.configDir, (d) => readdirSync(d), deps.homeDir);
+            const proj = cfg2.projects.find((x) => x.id === spec.id)!;
+            steps.push(...(await setupProject(deps.api, cfg2.studio, proj, studioPaths(personal, vars.PROJECTS))));
+            steps.push(await deps.applyToAgents(spec.id));
+          } catch (e) { steps.push('Paperclip step did not finish: ' + (e instanceof Error ? e.message : String(e)) + ' (the project files exist; press Apply on the project page to retry)'); }
+          note([spec.id], { area: 'project', action: `project ${spec.id} created (${spec.engine}${spec.engineVersion ? ' ' + spec.engineVersion : ''})`, details: steps, design: { status: 'n/a', note: 'new project' } });
+          return send(res, 200, { ok: true, id: spec.id, steps });
+        }
+        if (p === '/api/tasks') {
+          const f = await fctx(); const project = f.projects.find((x) => x.id === body.project);
+          if (!project) return send(res, 422, { error: 'unknown project' });
+          const r = await createIntakeIssue(deps.api, f.studio, f.rules, project, { department: String(body.department ?? ''), title: String(body.title ?? ''), description: typeof body.description === 'string' ? body.description : '', labels: Array.isArray(body.labels) ? body.labels.map(String) : [], priority: body.priority as 'low' | 'medium' | 'high' | 'critical' | undefined }, { report: { personal, actor: ACTOR } });
+          return send(res, 200, r);
+        }
+        let t = /^\/api\/tasks\/([A-Za-z0-9-]{3,40})\/gate$/.exec(p);
+        if (t) {
+          const f = await fctx(); const project = f.projects.find((x) => x.id === body.project);
+          if (!project) return send(res, 422, { error: 'unknown project' });
+          return send(res, 200, await runGate(deps.api, f.rules, project, t[1]!, { apply: body.apply === true, report: { personal, actor: ACTOR } }));
+        }
+        t = /^\/api\/agents\/([0-9a-f-]{36})\/(pause|resume|wakeup)$/.exec(p);
+        if (t) {
+          const ag = await deps.api.request<{ name?: string; metadata?: { studio?: { project?: string } } }>('GET', `/agents/${t[1]}`);
+          await deps.api.request('POST', `/agents/${t[1]}/${t[2]}`, t[2] === 'wakeup' ? { source: 'on_demand', reason: 'woken from the console' } : {});
+          note(ag.metadata?.studio?.project ? [ag.metadata.studio.project] : [], { area: 'agent', action: `agent ${ag.name ?? t[1]} ${t[2] === 'pause' ? 'paused' : t[2] === 'resume' ? 'resumed' : 'woken up'}`, design: { status: 'n/a', note: '' } });
+          return send(res, 200, { ok: true });
+        }
+        t = /^\/api\/projects\/([a-z0-9-]{2,40})\/(setup|seed|routines)$/.exec(p);
+        if (t) {
+          const f = await fctx(); const project = f.projects.find((x) => x.id === t![1]);
+          if (!project) return send(res, 422, { error: 'unknown project' });
+          let lines: string[];
+          if (t[2] === 'setup') lines = await setupProject(deps.api, f.studio, project, studioPaths(personal, vars.PROJECTS));
+          else if (t[2] === 'seed') lines = [await deps.applyToAgents(project.id)];
+          else { const r = await seedProjectRoutines(deps.api, f.studio, config().routines, project, { enable: body.enable === true }); lines = [`routines: created ${r.created.length}, updated ${r.updated.length}, unchanged ${r.unchanged.length}, skipped ${r.skipped.length}${body.enable === true ? ' (new ones active)' : ' (new ones paused)'}`]; }
+          note([project.id], { area: 'project', action: `project ${t[2]}`, details: lines, design: { status: 'n/a', note: '' } });
+          return send(res, 200, { ok: true, lines });
+        }
+        if (p === '/api/security/scan') {
+          const f = await fctx(); const project = f.projects.find((x) => x.id === body.project);
+          if (!project) return send(res, 422, { error: 'unknown project' });
+          const r = scanProjectSecrets(project);
+          note([project.id], { area: 'security', action: `secret scan of main: ${r.scanned} files, ${r.findings.length} finding(s)`, details: r.findings.slice(0, 10).map((x) => `${x.rule} ${x.file}:${x.line}`), design: { status: r.findings.length ? 'deviates' : 'matches', note: r.findings.length ? 'secrets must never be in the repo' : '' } });
+          return send(res, 200, r);
+        }
+        if (p === '/api/ops/backup') {
+          const pass = typeof body.passphrase === 'string' ? body.passphrase : '';
+          if (pass.length < 12) return send(res, 422, { error: 'passphrase must be at least 12 characters' });
+          const r = runBackup(instanceDir, path.join(personal, 'backups'), pass);
+          note([], { area: 'ops', action: `encrypted backup created (${r.files.map((x) => x.name).join(', ')})`, details: [r.dir, `pruned ${r.pruned} old bundle(s)`], design: { status: 'n/a', note: '' } });
+          return send(res, 200, { ok: true, dir: r.dir, files: r.files, pruned: r.pruned });
+        }
+        if (p === '/api/ops/audit-export') {
+          const f = await fctx(); const r = await exportAudit(deps.api, f.studio.company.name, auditFile(personal, f.studio.company.name));
+          note([], { area: 'ops', action: `audit log exported: +${r.added} entries (total ${r.total})`, design: { status: 'n/a', note: '' } });
+          return send(res, 200, { ok: true, ...r });
+        }
+        if (p === '/api/ops/host-jobs') {
+          const action = String(body.action ?? ''); const script = path.join(aiStudio, 'scripts', 'host-jobs.ps1');
+          const argsFor: Record<string, string[]> = { 'set-passphrase': ['-SetPassphrase', '-FromStdin'], install: ['-Install'], uninstall: ['-Uninstall'] };
+          if (!argsFor[action]) return send(res, 422, { error: 'unknown action' });
+          if (action === 'set-passphrase' && (typeof body.passphrase !== 'string' || body.passphrase.length < 12)) return send(res, 422, { error: 'passphrase must be at least 12 characters' });
+          const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, ...argsFor[action]!], { input: action === 'set-passphrase' ? String(body.passphrase) + '\n' : undefined, encoding: 'utf8', timeout: 60_000 });
+          if (r.status !== 0) return send(res, 500, { error: (r.stderr || r.stdout || 'host-jobs failed').slice(0, 400) });
+          note([], { area: 'ops', action: `host jobs: ${action}`, details: (r.stdout ?? '').split(/\r?\n/).filter(Boolean).slice(0, 6), design: { status: 'n/a', note: '' } });
+          return send(res, 200, { ok: true, output: r.stdout });
+        }
+        if (p === '/api/accounts/login') {
+          // Opens a real terminal window running the provider's own login CLI, pointed at THIS account's login directory. The command comes from a
+          // fixed table, never from the request; only the account id is taken, and only an existing subscription account with its own directory.
+          const id = typeof body.id === 'string' ? body.id : '';
+          const a = config().accounts.accounts[id];
+          const adapter = a ? ADAPTER_OF_PROVIDER[a.provider] : undefined;
+          if (!a || a.kind !== 'subscription' || !a.home || !adapter) return send(res, 422, { error: 'this account signs in with an API key or needs no login: nothing to sign in' });
+          const login = LOGIN[adapter]!; mkdirSync(a.home, { recursive: true });
+          const env = { ...process.env, ...(HOME_ENV[adapter] && !isDefaultSession(a) ? { [HOME_ENV[adapter]!.env]: a.home } : {}) };
+          if (process.platform !== 'win32') return send(res, 501, { error: `run in a terminal: pnpm accounts login ${id}` });
+          spawn('cmd.exe', ['/c', 'start', `Log in ${id}`, 'cmd.exe', '/k', [login.cmd, ...login.args].join(' ')], { env, detached: true, stdio: 'ignore' }).unref();
+          note([], { area: 'accounts', action: `login started for account ${id}`, details: [login.note ?? 'finish the sign-in in the opened window and browser'], design: { status: 'n/a', note: '' } });
+          loginCache = null;
+          return send(res, 200, { ok: true, note: login.note ?? 'A terminal window opened. Finish the sign-in in the browser it opens, then press "Re-check".' });
+        }
+        if (p === '/api/accounts/refresh') { await refreshLogin(true); return send(res, 200, { ok: true }); }
+        return send(res, 404, { error: 'not found' });
+      }
+      return send(res, 405, { error: 'method not allowed' });
+    } catch (e) {
+      if (e instanceof PaperclipHttpError) return send(res, 502, { error: `Paperclip said ${e.status}: ${e.body.slice(0, 300)}` });
+      return send(res, 500, { error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  // WebSocket upgrades (Paperclip's live updates) are tunnelled byte for byte; the console itself has none.
+  server.on('upgrade', (req, socket, head) => {
+    if (!hostOk(req) || (req.url ?? '').startsWith('/studio')) return void socket.destroy();
+    if (auth) { const sid = /(?:^|;\s*)studio_sid=([^;]+)/.exec(String(req.headers.cookie ?? ''))?.[1]; if (!auth.who(sid)) return void socket.destroy(); }
+    const up = netConnect(Number(upstream.port), upstream.hostname, () => {
+      const lines = [`${req.method} ${req.url} HTTP/1.1`, ...Object.entries(upstreamHeaders(req)).flatMap(([k, v]) => (v === undefined ? [] : Array.isArray(v) ? v.map((x) => `${k}: ${x}`) : [`${k}: ${v}`])), '', ''];
+      up.write(lines.join('\r\n')); if (head.length) up.write(head);
+      socket.pipe(up); up.pipe(socket);
+    });
+    up.on('error', () => socket.destroy()); socket.on('error', () => up.destroy());
+  });
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve); });
+  port = (server.address() as { port: number }).port;
+  allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+  return {
+    server, token, port, origin: `http://127.0.0.1:${port}`,
+    close: () => new Promise<void>((resolve) => { if (timer) clearInterval(timer); for (const c of clients) c.res.end(); server.close(() => resolve()); server.closeAllConnections?.(); }),
+  };
+}

@@ -1,0 +1,50 @@
+# AI Studio
+
+A self-hosted "AI game company": departments of AI agents (Manager, Design, Engineering, QA,
+2D/3D/Animation, Security, DevOps, ...) coordinated by [Paperclip](https://github.com/paperclipai/paperclip),
+with CTO approval gates for big decisions, cross-department review, scheduled management routines,
+and a live console (graph in 2D / 2.5D / 3D) where you approve cards and manage accounts.
+
+## Start here (operator guide)
+| I want to... | Read / run |
+|---|---|
+| See the company live, approve CTO cards, manage accounts | `pnpm console -- --open` -- [docs/CONSOLE.md](docs/CONSOLE.md) |
+| Choose which login or API key each project / model uses | [docs/ACCOUNTS.md](docs/ACCOUNTS.md), `pnpm accounts list` |
+| Understand how an L2 decision reaches me | [docs/APPROVALS.md](docs/APPROVALS.md) |
+| Schedule standup / weekly report / security scan ... | [docs/ROUTINES.md](docs/ROUTINES.md), `pnpm seed-routines` |
+| Extend the system (modules, extension points, tests) | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| Back up / restore, host jobs | `scripts/host-jobs.ps1`, `pnpm backup`, `pnpm restore` |
+| Why things are the way they are | `docs/decisions/` (ADRs) |
+
+## Layout
+- `config/` company, accounts, approval rules, routines, per-project settings (schema-validated); `config/templates/` examples
+- `agents/` role prompts per department; `skills/` curated community skills (pinned in `skills/SKILLS-LOCK.yaml`)
+- `packages/core/` all logic: pure, unit-tested modules plus the CLIs and the console
+- `scripts/` setup, doctor, host jobs; `docs/` guides, ADRs, evidence screenshots, templates
+
+Third-party sources are cloned to `../vendor/` (pinned, never edited). Game repos live in `../projects/`.
+
+## Everyday commands
+```
+pnpm check                              typecheck + tests + config + agent prompts
+pnpm validate-config                    accounts, projects, routines, profiles
+pnpm seed -- --project demo             create/update the project's agents
+pnpm setup-project -- --project demo    Paperclip project + git worktrees
+pnpm intake ...                         turn a request into issues (levels, reviewers, worktrees)
+pnpm merge -- --project demo --issue AIG-1 [--apply]   gate: QA + review + CTO card -> merge
+pnpm seed-routines -- --project demo    scheduled routines (created paused)
+pnpm console                            live console on http://127.0.0.1:3200
+pnpm accounts list | matrix | login <id>
+```
+
+## Hard rules
+1. Agents only work inside `../projects/*`. The `002_Gem_Dig` reference project is read-only.
+2. No secrets in files or git. API keys go in Paperclip secrets (encrypted at rest).
+3. Subscription logins are for personal use of the unmodified official CLIs only.
+4. PowerShell scripts must stay ASCII-only (Windows PowerShell 5.1 reads BOM-less UTF-8 as ANSI).
+5. Nothing is committed by agents without the CTO asking; commits carry no AI attribution lines.
+
+## Quick check
+```
+powershell -File scripts\doctor.ps1
+```

@@ -1,0 +1,42 @@
+# Account registry: EVERY login or key an agent can use is listed here, by name. Nothing runs on an unlisted account.
+# Never put a key or a password in this file. Manage it in the console: Accounts & API keys tab (Add, Log in, Edit, Rename, Delete).
+#
+# There are exactly two modes:
+#   subscription  an ACCOUNT you sign in to once; the CLI saves the session in `home` (a folder on this PC)
+#   api_key       an API KEY; `secretRef` is the name of the Paperclip secret that holds it (encrypted, never in files)
+#
+# Departments name a default account (studio.yaml). A project can switch accounts (config/projects/<id>.yaml -> accounts:):
+#   accounts: { claude: <account-id> }                         every Claude department of that project
+#   accounts: { "claude:claude-opus-5-5": <api-key-account> }  only that model (for example an API key)
+#   accounts: { engineering: <account-id> }                    one department
+version: 1
+
+accounts:
+  # Every account keeps its own session folder under ai-studio/data/accounts/<id> (never the CLI default folder), so any number of accounts can coexist.
+  claude-main:
+    provider: claude
+    kind: subscription
+    label: "Claude account (sign in once, saved in this tool)"
+    home: ${DATA}\accounts\claude-main
+  codex-main:
+    provider: openai
+    kind: subscription
+    label: "Codex / ChatGPT account (sign in once, saved in this tool)"
+    home: ${DATA}\accounts\codex-main
+
+  # Not signed in yet: press "Log in" on the card.
+  gemini-main:
+    provider: google
+    kind: subscription
+    label: "Gemini account (not signed in yet)"
+    home: ${DATA}\accounts\gemini-main
+  hermes-main:
+    provider: nous
+    kind: subscription
+    label: "Hermes profile (not signed in yet)"
+    home: ${DATA}\accounts\hermes-main
+
+  local-tools:
+    provider: local
+    kind: none
+    label: "Local tools, no model account"

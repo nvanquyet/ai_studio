@@ -1,0 +1,22 @@
+# Mau cho mot du an THAT. Sao chep thanh config/projects/<id>.yaml, sua, roi:
+#   pnpm validate-config
+#   pnpm seed -- --project <id>          (tao bo agent rieng cho du an)
+#   pnpm setup-project -- --project <id> (tao project + git worktree)
+version: 1
+id: game-x
+name: Game X
+repo: ${PROJECTS}\game-x
+engine: unity
+profile: standard
+build: {}
+test:
+  command: dotnet --version   # lenh QA that cua du an
+
+# Cong ty mac dinh: claude-default, codex-default. Du an nay doi:
+accounts:
+  claude: <account-id>                              # moi phong dung Claude -> tai khoan A1, rieng cua du an nay
+  # codex khong khai bao -> van dung codex-default mac dinh
+  # Dung API key cho MOT model cua du an nay (key nam trong Paperclip secret, khong nam o day):
+  # "claude:claude-opus-5-5": claude-api-gamex   # khai bao claude-api-gamex trong config/accounts.yaml
+  # Doi tai khoan cho MOT phong:
+  # engineering: codex-c

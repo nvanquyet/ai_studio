@@ -1,0 +1,30 @@
+{
+  "name": "ai-studio",
+  "private": true,
+  "version": "0.1.0",
+  "description": "AI game company on top of Paperclip: config, policy, plugins",
+  "packageManager": "pnpm@12.29.0",
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "scripts": {
+    "test": "pnpm -r --if-present test",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "validate-config": "pnpm --filter @ai-studio/core exec tsx src/cli/validate-config.ts",
+    "validate-agents": "pnpm --filter @ai-studio/core exec tsx src/cli/validate-agents.ts",
+    "seed-routines": "pnpm --filter @ai-studio/core exec tsx src/cli/seed-routines.ts",
+    "console": "pnpm --filter @ai-studio/core exec tsx src/cli/console.ts",
+    "seed": "pnpm --filter @ai-studio/core exec tsx src/cli/seed-company.ts",
+    "setup-project": "pnpm --filter @ai-studio/core exec tsx src/cli/setup-project.ts",
+    "intake": "pnpm --filter @ai-studio/core exec tsx src/cli/intake.ts",
+    "merge": "pnpm --filter @ai-studio/core exec tsx src/cli/merge.ts",
+    "import-skills": "pnpm --filter @ai-studio/core exec tsx src/cli/import-skills.ts",
+    "publish-skills": "pnpm --filter @ai-studio/core exec tsx src/cli/publish-skills.ts",
+    "publish-prompts": "pnpm --filter @ai-studio/core exec tsx src/cli/publish-prompts.ts",
+    "backup": "pnpm --filter @ai-studio/core exec tsx src/cli/backup.ts",
+    "restore": "pnpm --filter @ai-studio/core exec tsx src/cli/restore.ts",
+    "audit-export": "pnpm --filter @ai-studio/core exec tsx src/cli/audit-export.ts",
+    "check": "pnpm typecheck && pnpm test && pnpm validate-config && pnpm validate-agents",
+    "accounts": "pnpm --filter @ai-studio/core exec tsx src/cli/accounts.ts"
+  }
+}

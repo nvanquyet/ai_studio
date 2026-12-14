@@ -1,0 +1,144 @@
+# Curated skills per department. Source of truth for which skills an agent gets.
+# Third-party skills are copied (with their LICENSE) into skills/<department>/<skill>/ by `pnpm import-skills`,
+# scanned for dangerous patterns, and pinned in skills/SKILLS-LOCK.yaml. Paths are relative to the Personal workspace root.
+# Adding a skill is an L2 decision (label new-skill): edit this file, run import-skills, CTO approves the merge.
+version: 1
+
+sources:
+  ccgs:                         { dir: vendor/ccgs/.claude/skills,                 lockName: ccgs }
+  awesome-gamedev:              { dir: vendor/skill-sources/awesome-gamedev-agent-skills/skills, lockName: 'skill: awesome-gamedev-agent-skills' }
+  awesome-gamedev-router:       { dir: vendor/skill-sources/awesome-gamedev-agent-skills,        lockName: 'skill: awesome-gamedev-agent-skills' }
+  blender-skills:               { dir: vendor/skill-sources/blender-skills/skills, lockName: 'skill: blender-skills' }
+  blender-game-skills:          { dir: vendor/skill-sources/blender-game-skills/skills, lockName: 'skill: blender-game-skills' }
+  pixel-art-studio:             { dir: vendor/skill-sources,                       lockName: 'skill: pixel-art-studio' }
+  codixel:                      { dir: vendor/skill-sources,                       lockName: 'skill: codixel' }
+  ai-pixel-art-image-generation: { dir: vendor/skill-sources,                      lockName: 'skill: ai-pixel-art-image-generation' }
+  own:                          { dir: ai-studio/skills-own,                       license: MIT }
+
+# Scanner hits a human reviewed and accepted. One rule, one file, one skill, with the reason.
+accepted:
+  - skill: engineering/unity-csharp-scripting
+    rule: pipe-to-shell
+    file: references/agent-checks.md
+    reason: "Documentation line telling the agent NOT to run the Unity installer without asking the user. Not an instruction to execute it."
+
+departments:
+  chief-of-staff:
+    - { skill: summarize-l2,  source: own, why: "Turns an L2 request into a one-page decision brief for the CTO: reason, options, impact, diff." }
+    - { skill: weekly-report, source: own, why: "Monday report: progress vs plan, ETA, cost, risks, pending L2 items." }
+
+  pmo:
+    - { skill: sprint-plan,      source: ccgs, why: "Sprint plan from milestone, capacity and velocity." }
+    - { skill: estimate,         source: ccgs, why: "Structured S/M/L estimates with confidence; feeds the forecast." }
+    - { skill: milestone-review, source: ccgs, why: "Go/no-go at milestone end." }
+    - { skill: scope-check,      source: ccgs, why: "Detects scope creep against the plan; scope-cut is an L2 label." }
+    - { skill: retrospective,    source: ccgs, why: "Sprint/milestone retro with actionable changes." }
+    - { skill: sprint-status,    source: ccgs, why: "Fast daily snapshot used by the standup routine." }
+    - { skill: gate-check,       source: ccgs, why: "Stage gate PASS/CONCERNS/FAIL before advancing." }
+
+  design:
+    - { skill: design-system,  source: ccgs, why: "Section-by-section GDD authoring." }
+    - { skill: quick-design,   source: ccgs, why: "Lightweight spec for small changes." }
+    - { skill: balance-check,  source: ccgs, why: "Finds balance outliers in formulas and data." }
+    - { skill: ux-design,      source: ccgs, why: "UX specs for screens, flows, HUD." }
+    - { skill: prototype-fast, source: awesome-gamedev, path: workflows/prototype-fast, why: "Engine-agnostic fast prototype workflow." }
+    - { skill: level-design,   source: awesome-gamedev, path: disciplines/level-design, why: "Level pacing and layout principles." }
+    - { skill: game-feel,      source: awesome-gamedev, path: disciplines/game-feel, why: "Juice and feedback guidance." }
+
+  engineering:
+    - { skill: code-review,             source: ccgs, why: "Architecture and standards review." }
+    - { skill: tech-debt,               source: ccgs, why: "Tech-debt register." }
+    - { skill: engine-router,           source: awesome-gamedev-router, path: router, why: "Picks the right engine-specific skill (Unity, Godot, Unreal, web) so we are not Unity-only." }
+    - { skill: performance-optimization, source: awesome-gamedev, path: disciplines/performance-optimization, why: "Engine-agnostic performance work." }
+    - { skill: save-systems,            source: awesome-gamedev, path: disciplines/save-systems, why: "Save/load design." }
+    - { skill: input-systems,           source: awesome-gamedev, path: disciplines/input-systems, why: "Input handling patterns." }
+    - { skill: unity-csharp-scripting,  source: awesome-gamedev, path: unity/unity-csharp-scripting, why: "Unity C# conventions." }
+    - { skill: phaser-core,             source: awesome-gamedev, path: web-engines/phaser-core, why: "Web pilot game engine." }
+    - { skill: godot-gdscript,          source: awesome-gamedev, path: godot/godot-gdscript, why: "Godot scripting." }
+
+  qa:
+    - { skill: qa-plan,              source: ccgs, why: "Test plan per sprint." }
+    - { skill: smoke-check,          source: ccgs, why: "Critical-path gate before QA hand-off." }
+    - { skill: regression-suite,     source: ccgs, why: "Maps coverage to critical paths." }
+    - { skill: test-evidence-review, source: ccgs, why: "Reviews test quality, not just existence." }
+    - { skill: perf-profile,         source: ccgs, why: "Profiling against budgets." }
+    - { skill: bug-report,           source: ccgs, why: "Structured bug reports." }
+    - { skill: bug-triage,           source: ccgs, why: "Priority vs severity." }
+    - { skill: soak-test,            source: ccgs, why: "Long-session protocol." }
+
+  art-2d:
+    - { skill: art-bible,   source: ccgs, why: "Visual identity; art-style changes are L2." }
+    - { skill: asset-spec,  source: ccgs, why: "Per-asset specs and AI generation prompts." }
+    - { skill: pixel-art-studio, source: pixel-art-studio, path: pixel-art-studio, why: "Pixel art sprites, tilesets, animation via Python/Pillow. No Aseprite needed." }
+    - { skill: codixel,     source: codixel, path: codixel, why: "Pixel art with palettes and consistent style." }
+    - { skill: ai-pixel-art-image-generation, source: ai-pixel-art-image-generation, path: ai-pixel-art-image-generation, why: "Image-model pixel art pipeline." }
+    - { skill: create-game-assets, source: awesome-gamedev, path: disciplines/create-game-assets, why: "Asset production checklist across engines." }
+
+  art-3d:
+    - { skill: blender-core,                  source: blender-skills, why: "Base Blender API knowledge and version notes." }
+    - { skill: blender-hardsurface-modeling,  source: blender-skills, why: "Props and hard-surface models." }
+    - { skill: blender-retopology-uv,         source: blender-skills, why: "Retopology and UV unwrap." }
+    - { skill: blender-pbr-materials,         source: blender-skills, why: "PBR materials." }
+    - { skill: blender-texturing,             source: blender-skills, why: "Texturing." }
+    - { skill: blender-texture-baking,        source: blender-skills, why: "Bake maps." }
+    - { skill: blender-asset-qa,              source: blender-skills, why: "Automatic asset checks before export." }
+    - { skill: blender-export-pipelines,      source: blender-skills, why: "Export to glTF/FBX for any engine." }
+    - { skill: blender-game-optimization,     source: blender-skills, why: "Poly and draw-call budgets." }
+    - { skill: blender-image-to-3d,           source: blender-game-skills, why: "Concept image to 3D blockout." }
+
+  animation:
+    - { skill: blender-core,               source: blender-skills, why: "Base Blender API knowledge." }
+    - { skill: blender-animation,          source: blender-skills, why: "Keyframe and action animation." }
+    - { skill: blender-character-rigging,  source: blender-skills, why: "Rigs and weights." }
+    - { skill: blender-facial-shapekeys,   source: blender-skills, why: "Facial shape keys." }
+    - { skill: blender-export-pipelines,   source: blender-skills, why: "Export animations to engines." }
+    - { skill: blender-pipeline-automation, source: blender-skills, why: "Headless batch automation." }
+
+  tech-art:
+    - { skill: shader-programming,    source: awesome-gamedev, path: disciplines/shader-programming, why: "Shader fundamentals across engines." }
+    - { skill: blender-stylized-npr,  source: blender-skills, why: "Stylized and toon looks." }
+    - { skill: team-polish,           source: ccgs, why: "Performance and polish pass." }
+    - { skill: game-feel,             source: awesome-gamedev, path: disciplines/game-feel, why: "VFX feedback and juice." }
+
+  audio:
+    - { skill: team-audio,   source: ccgs, why: "Audio team workflow from direction to implementation." }
+    - { skill: audio-design, source: awesome-gamedev, path: disciplines/audio-design, why: "Audio design principles." }
+    - { skill: audio-spec,   source: own, why: "Audio event/spec sheet template with naming and loudness targets." }
+
+  narrative:
+    - { skill: team-narrative,   source: ccgs, why: "Narrative team workflow." }
+    - { skill: localize,         source: ccgs, why: "Localization pipeline." }
+    - { skill: dialogue-systems, source: awesome-gamedev, path: disciplines/dialogue-systems, why: "Dialogue structure and tooling." }
+
+  security:
+    - { skill: security-audit, source: ccgs, why: "Game security audit: saves, cheats, network, data exposure." }
+    - { skill: secret-scan,    source: own, why: "Secret scan on a diff (our scanner + gitleaks when installed)." }
+    - { skill: dep-audit,      source: own, why: "Dependency vulnerability audit." }
+    - { skill: license-audit,  source: own, why: "License compatibility audit." }
+    - { skill: skill-vetting,  source: own, why: "How to review a community skill; uses the pattern scanner." }
+
+  devops:
+    - { skill: test-setup,        source: ccgs, why: "Test framework and CI." }
+    - { skill: release-checklist, source: ccgs, why: "Pre-release checklist." }
+    - { skill: hotfix,            source: ccgs, why: "Hotfix procedure." }
+    - { skill: ci-cd,             source: own, why: "CI pipeline conventions for this studio." }
+
+  liveops:
+    - { skill: team-live-ops,   source: ccgs, why: "Live-ops team workflow." }
+    - { skill: telemetry-spec,  source: own, why: "Event and funnel specification." }
+    - { skill: live-event,      source: own, why: "Live event design template." }
+
+  marketing:
+    - { skill: patch-notes,      source: ccgs, why: "Player-facing patch notes." }
+    - { skill: write-changelog,  source: ccgs, why: "Changelog from git history." }
+    - { skill: store-page,       source: own, why: "Store page copy and asset checklist." }
+    - { skill: itch-publish,     source: awesome-gamedev, path: workflows/itch-publish, why: "itch.io publishing for the web pilot." }
+
+  agent-ops:
+    - { skill: agent-review,   source: own, why: "Agent performance review from pass rate, reject loops, cost per task." }
+    - { skill: skill-registry, source: own, why: "Keeps skills/SKILLS-LOCK.yaml and the hire/new-skill request flow." }
+    - { skill: skill-test,     source: ccgs, why: "Validates skill files." }
+    - { skill: skill-improve,  source: ccgs, why: "Test-fix-retest loop for a skill." }
+
+  finance:
+    - { skill: cost-report, source: own, why: "Monthly cost by department and milestone; budget warnings." }

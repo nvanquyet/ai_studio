@@ -1,0 +1,21 @@
+# secrets: never commit
+.env
+.env.*
+*.key
+*.pem
+master.key
+secrets/
+*.age
+
+# local state and build output
+node_modules/
+dist/
+coverage/
+*.log
+.pnpm-store/
+
+# third-party sources and generated data live outside this repo
+# (vendor/ is a sibling folder, backups/ is a sibling folder)
+
+# per-account CLI sessions (logins) live here
+data/

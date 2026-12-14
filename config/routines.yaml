@@ -1,0 +1,79 @@
+# Scheduled company routines (the PM cadence). Validated by pnpm validate-config, applied per project by:
+#   pnpm seed-routines -- --project <id> [--enable] [--dry-run]
+# Routines are created PAUSED unless --enable: every run spends subscription or API quota. Resume them in Paperclip or re-run with --enable.
+version: 1
+timezone: Asia/Ho_Chi_Minh
+
+standingRules: |
+  Rules for all scheduled work:
+  - Write the result as a markdown file under reports/ (path named in the task) and link it in your issue comment. Never paste secrets or keys.
+  - Report only what you verified in the issues, repo or Paperclip; write "unknown" instead of guessing.
+  - Anything that needs the CTO (gameplay change, art style, scope cut, architecture, release, new skill, new dependency, hiring, budget over 80%, security High/Critical): do NOT decide it. Open an issue with the matching label so it reaches the CTO queue.
+
+routines:
+  - id: daily-standup
+    title: Daily standup
+    department: pmo
+    role: producer
+    cron: "0 8 * * *"
+    prompt: |
+      Write today's standup to reports/standup/<YYYY-MM-DD>.md using template docs/templates/standup.md.
+      Sections: Done since yesterday, In progress (owner, ETA), Blocked (what blocks it, who can unblock), Waiting for CTO (open approval cards).
+      Source: issues of this project and their status. If an issue is blocked more than 24 hours, say so in the first line.
+
+  - id: weekly-report
+    title: Weekly CTO report
+    department: chief-of-staff
+    role: chief-of-staff
+    fallback: { department: pmo, role: producer }
+    cron: "0 9 * * 1"
+    priority: high
+    prompt: |
+      Write the weekly report for the CTO to reports/weekly/<YYYY-WW>.md using template docs/templates/weekly-report.md.
+      Sections: Progress against plan, ETA of the current milestone, Cost this week and month, Risks (update reports/risk-register.md), Decisions waiting for the CTO (one line each with the card link), Next week.
+      Also update roadmap and changelog only where the facts changed.
+
+  - id: sprint-review
+    title: Sprint review and retrospective
+    department: pmo
+    role: producer
+    cron: "0 16 * * 5"
+    prompt: |
+      Runs every Friday. First check whether the current sprint ends today (sprint length is 2 weeks, see production/). If it does not, write one line "no sprint end today" and stop.
+      If it does: sprint review (what shipped, what slipped and why) and retrospective (what to keep, change, stop) in reports/sprint/<sprint-id>.md using template docs/templates/retro.md; then draft the next sprint plan.
+
+  - id: security-scan
+    title: Weekly security scan
+    department: security
+    role: security-engineer
+    cron: "0 10 * * 3"
+    prompt: |
+      Scan the main branch of the project repo: secrets (pattern scan of the tree), dependency audit, license audit, and any skill or tool added this week.
+      Write reports/security/<YYYY-MM-DD>.md. Severity High or Critical: open an issue labelled "security-high" immediately so it becomes a CTO decision.
+
+  - id: finance-report
+    title: Weekly cost report
+    department: finance
+    role: finance-controller
+    cron: "30 8 * * 1"
+    prompt: |
+      Report cost per department and per milestone this week and this month against budgets (Paperclip costs and budgets).
+      Write reports/finance/<YYYY-WW>.md. Any department above 80% of its monthly budget: open an issue labelled "budget" so it becomes a CTO decision.
+
+  - id: agent-review
+    title: Weekly agent review
+    department: agent-ops
+    role: agent-ops
+    cron: "0 11 * * 5"
+    prompt: |
+      Review each agent of this project: tasks finished, review rejection rate, rounds per task, cost per task, failed runs.
+      Write reports/agents/<YYYY-WW>.md with a keep / tune prompt / replace recommendation per agent. Replacing or hiring is a CTO decision: open an issue labelled "hire-agent".
+
+  - id: milestone-review
+    title: Milestone review (on demand)
+    department: pmo
+    role: producer
+    priority: high
+    prompt: |
+      Started by hand when a milestone looks complete. Run milestone-review and gate-check: completeness, quality metrics, open risks, go / no-go recommendation.
+      Write reports/milestone/<milestone-id>.md. The go / no-go itself is the CTO's decision: open an issue labelled "release" with your recommendation.

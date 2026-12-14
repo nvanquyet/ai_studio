@@ -1,0 +1,325 @@
+# AI Studio - company definition. Validated by packages/core (pnpm validate-config).
+# Never put API keys here. Each department names a default ACCOUNT (config/accounts.yaml); a project can override it (config/projects/*.yaml).
+version: 1
+
+company:
+  name: AI Game Studio
+  mission: Build and ship complete games with a small team of AI departments, with the CTO deciding only the big calls.
+
+# Folders agents can learn from but never write to (a finished reference game, for example). ${PERSONAL} is the folder that holds ai-studio.
+readOnlyReferences:
+  - ${PERSONAL}\..\002_Gem_Dig
+
+# Rate-limit protection: max agents running at once per provider (subscriptions hit limits fast).
+providers:
+  claude: { maxConcurrent: 3, note: "Claude subscription accounts and/or API keys, listed in accounts.yaml" }
+  openai: { maxConcurrent: 2, note: "ChatGPT subscription accounts for codex and/or API keys, listed in accounts.yaml" }
+  google: { maxConcurrent: 2, note: "Google accounts for gemini and/or API keys, listed in accounts.yaml" }
+  nous:   { maxConcurrent: 2, note: "Hermes agent; model is chosen inside Hermes" }
+  local:  { maxConcurrent: 4, note: "process adapter: scripts, Blender headless, test runners" }
+
+adapterProvider:
+  claude_local: claude
+  codex_local: openai
+  gemini_local: google
+  hermes_local: nous
+  opencode_local: local
+  process: local
+  http: local
+
+departments:
+  - id: chief-of-staff
+    name: Chief of Staff
+    adapter: claude_local
+    account: claude-main
+    model: claude-opus-5-5
+    maxConcurrent: 1
+    budgetMonthlyUsd: 40
+    roles:
+      - { id: chief-of-staff, title: Chief of Staff, prompt: chief-of-staff.md }
+    skills: [summarize-l2, weekly-report]
+    reviewers: [pmo]
+    toolPolicy: docs-only
+    writeScopes: ["docs/**", "reports/**"]
+
+  - id: pmo
+    name: Project Management Office
+    adapter: claude_local
+    account: claude-main
+    model: claude-opus-5-5
+    maxConcurrent: 2
+    budgetMonthlyUsd: 60
+    roles:
+      - { id: producer, title: Producer, prompt: producer.md }
+      - { id: scrum-master, title: Scrum Master, reportsTo: producer, prompt: scrum-master.md }
+    skills: [sprint-plan, estimate, milestone-review, scope-check, retrospective, sprint-status, gate-check]
+    reviewers: [chief-of-staff]
+    toolPolicy: docs-only
+    writeScopes: ["production/**", "docs/**"]
+
+  - id: design
+    name: Product & Design
+    adapter: claude_local
+    account: claude-main
+    model: claude-sonnet-5-5
+    maxConcurrent: 2
+    budgetMonthlyUsd: 60
+    roles:
+      - { id: creative-director, title: Creative Director }
+      - { id: game-designer, title: Game Designer, reportsTo: creative-director }
+      - { id: systems-designer, title: Systems Designer, reportsTo: creative-director }
+      - { id: level-designer, title: Level Designer, reportsTo: creative-director }
+      - { id: ux-designer, title: UX Designer, reportsTo: creative-director }
+    skills: [design-system, quick-design, balance-check, ux-design, prototype-fast, level-design, game-feel]
+    reviewers: [engineering, qa]
+    toolPolicy: docs-only
+    writeScopes: ["design/**", "docs/**"]
+
+  - id: engineering
+    name: Engineering
+    adapter: codex_local
+    account: codex-main
+    # With a ChatGPT login only some models are accessible (verified 2026-12-14: gpt-5.6-luna works, gpt-6.x/gpt-5.5/5.4-mini are refused).
+    model: gpt-5.6-luna
+    maxConcurrent: 3
+    budgetMonthlyUsd: 120
+    roles:
+      - { id: technical-director, title: Technical Director }
+      - { id: lead-programmer, title: Lead Programmer, reportsTo: technical-director }
+      - { id: gameplay-programmer, title: Gameplay Programmer, reportsTo: lead-programmer }
+      - { id: engine-programmer, title: Engine Programmer, reportsTo: lead-programmer }
+      - { id: ui-programmer, title: UI Programmer, reportsTo: lead-programmer }
+      - { id: tools-programmer, title: Tools Programmer, reportsTo: lead-programmer }
+    skills: [code-review, tech-debt, engine-router, performance-optimization, save-systems, input-systems, unity-csharp-scripting, phaser-core, godot-gdscript]
+    reviewers: [qa, design]
+    toolPolicy: code
+    writeScopes: ["src/**", "Assets/**", "tests/**", "tools/**"]
+
+  - id: qa
+    name: Quality Assurance
+    adapter: claude_local
+    account: claude-main
+    model: claude-haiku-5-5
+    maxConcurrent: 2
+    budgetMonthlyUsd: 40
+    roles:
+      - { id: qa-lead, title: QA Lead }
+      - { id: qa-tester, title: QA Tester, reportsTo: qa-lead }
+      - { id: performance-analyst, title: Performance Analyst, reportsTo: qa-lead }
+    skills: [qa-plan, smoke-check, regression-suite, test-evidence-review, perf-profile, bug-report, bug-triage, soak-test]
+    reviewers: [engineering]
+    toolPolicy: tests
+    writeScopes: ["tests/**", "production/qa/**"]
+
+  - id: art-2d
+    name: 2D Art
+    adapter: claude_local
+    account: claude-main
+    model: claude-sonnet-5-5
+    maxConcurrent: 2
+    budgetMonthlyUsd: 60
+    roles:
+      - { id: art-director, title: Art Director }
+      - { id: concept-artist, title: 2D Artist, reportsTo: art-director }
+    skills: [art-bible, asset-spec, pixel-art-studio, codixel, ai-pixel-art-image-generation, create-game-assets]
+    reviewers: [engineering, design]
+    toolPolicy: assets
+    writeScopes: ["assets/art/**", "design/art/**"]
+
+  - id: art-3d
+    name: 3D Modeling
+    adapter: claude_local
+    account: claude-main
+    model: claude-sonnet-5-5
+    maxConcurrent: 1
+    budgetMonthlyUsd: 60
+    roles:
+      - { id: modeler-3d, title: 3D Modeler }
+    skills: [blender-core, blender-hardsurface-modeling, blender-retopology-uv, blender-pbr-materials, blender-texturing, blender-texture-baking, blender-asset-qa, blender-export-pipelines, blender-game-optimization, blender-image-to-3d]
+    reviewers: [art-2d, engineering]
+    toolPolicy: assets
+    writeScopes: ["assets/models/**"]
+
+  - id: animation
+    name: Animation
+    adapter: claude_local
+    account: claude-main
+    model: claude-sonnet-5-5
+    maxConcurrent: 1
+    budgetMonthlyUsd: 50
+    roles:
+      - { id: animator, title: Animator }
+    skills: [blender-core, blender-animation, blender-character-rigging, blender-facial-shapekeys, blender-export-pipelines, blender-pipeline-automation]
+    reviewers: [art-3d, engineering]
+    toolPolicy: assets
+    writeScopes: ["assets/animations/**"]
+
+  - id: tech-art
+    name: Tech Art & VFX
+    adapter: claude_local
+    account: claude-main
+    model: claude-sonnet-5-5
+    maxConcurrent: 1
+    budgetMonthlyUsd: 40
+    roles:
+      - { id: technical-artist, title: Technical Artist }
+    skills: [shader-programming, blender-stylized-npr, team-polish, game-feel]
+    reviewers: [engineering, art-2d]
+    toolPolicy: assets
+    writeScopes: ["assets/shaders/**", "assets/vfx/**"]
+
+  - id: audio
+    name: Audio
+    adapter: hermes_local
+    account: hermes-main
+    maxConcurrent: 1
+    budgetMonthlyUsd: 25
+    roles:
+      - { id: audio-director, title: Audio Director }
+      - { id: sound-designer, title: Sound Designer, reportsTo: audio-director }
+    skills: [team-audio, audio-design, audio-spec]
+    reviewers: [design]
+    toolPolicy: assets
+    writeScopes: ["assets/audio/**", "design/audio/**"]
+
+  - id: narrative
+    name: Narrative & Localization
+    adapter: gemini_local
+    account: gemini-main
+    maxConcurrent: 1
+    budgetMonthlyUsd: 30
+    roles:
+      - { id: narrative-director, title: Narrative Director }
+      - { id: writer, title: Writer, reportsTo: narrative-director }
+      - { id: localization-lead, title: Localization Lead, reportsTo: narrative-director }
+    skills: [team-narrative, localize, dialogue-systems]
+    reviewers: [design]
+    toolPolicy: docs-only
+    writeScopes: ["design/narrative/**", "assets/text/**"]
+
+  - id: security
+    name: Security & Compliance
+    adapter: claude_local
+    account: claude-main
+    model: claude-opus-5-5
+    maxConcurrent: 1
+    budgetMonthlyUsd: 40
+    roles:
+      - { id: security-engineer, title: Security Engineer }
+      - { id: compliance-officer, title: Compliance Officer, reportsTo: security-engineer }
+    skills: [security-audit, secret-scan, dep-audit, license-audit, skill-vetting]
+    reviewers: [engineering]
+    toolPolicy: security
+    writeScopes: ["docs/security/**", "reports/security/**"]
+
+  - id: devops
+    name: DevOps & Release
+    adapter: codex_local
+    account: codex-main
+    model: gpt-5.6-luna
+    maxConcurrent: 1
+    budgetMonthlyUsd: 40
+    roles:
+      - { id: devops-engineer, title: DevOps Engineer }
+      - { id: release-manager, title: Release Manager, reportsTo: devops-engineer }
+    skills: [test-setup, release-checklist, hotfix, ci-cd]
+    reviewers: [security, qa]
+    toolPolicy: code
+    writeScopes: [".github/**", "tools/ci/**", "docs/release/**"]
+
+  - id: liveops
+    name: Data & LiveOps
+    adapter: hermes_local
+    account: hermes-main
+    maxConcurrent: 1
+    budgetMonthlyUsd: 25
+    roles:
+      - { id: analytics-engineer, title: Analytics Engineer }
+      - { id: live-ops-designer, title: Live Ops Designer, reportsTo: analytics-engineer }
+    skills: [team-live-ops, telemetry-spec, live-event]
+    reviewers: [design, engineering]
+    toolPolicy: docs-only
+    writeScopes: ["design/liveops/**", "docs/analytics/**"]
+
+  - id: marketing
+    name: Marketing & Community
+    adapter: hermes_local
+    account: hermes-main
+    maxConcurrent: 1
+    budgetMonthlyUsd: 25
+    roles:
+      - { id: community-manager, title: Community Manager }
+    skills: [patch-notes, write-changelog, store-page, itch-publish]
+    reviewers: [design]
+    toolPolicy: docs-only
+    writeScopes: ["marketing/**", "docs/release/**"]
+
+  - id: agent-ops
+    name: Agent Ops (HR)
+    adapter: claude_local
+    account: claude-main
+    model: claude-sonnet-5-5
+    maxConcurrent: 1
+    budgetMonthlyUsd: 20
+    roles:
+      - { id: agent-ops, title: Agent Ops }
+    skills: [agent-review, skill-registry, skill-test, skill-improve]
+    reviewers: [security, pmo]
+    toolPolicy: docs-only
+    writeScopes: ["docs/agents/**", "reports/agents/**"]
+
+  - id: finance
+    name: Finance
+    adapter: hermes_local
+    account: hermes-main
+    maxConcurrent: 1
+    budgetMonthlyUsd: 10
+    roles:
+      - { id: finance-controller, title: Finance Controller }
+    skills: [cost-report]
+    reviewers: [pmo]
+    toolPolicy: docs-only
+    writeScopes: ["reports/finance/**"]
+
+# Which departments are on for a project. A project picks one profile (config/projects/*.yaml).
+profiles:
+  lean:
+    - pmo
+    - design
+    - engineering
+    - qa
+    - art-2d
+    - security
+    - devops
+  standard:
+    - chief-of-staff
+    - pmo
+    - design
+    - engineering
+    - qa
+    - art-2d
+    - art-3d
+    - animation
+    - audio
+    - security
+    - devops
+    - agent-ops
+    - finance
+  full:
+    - chief-of-staff
+    - pmo
+    - design
+    - engineering
+    - qa
+    - art-2d
+    - art-3d
+    - animation
+    - tech-art
+    - audio
+    - narrative
+    - security
+    - devops
+    - liveops
+    - marketing
+    - agent-ops
+    - finance
