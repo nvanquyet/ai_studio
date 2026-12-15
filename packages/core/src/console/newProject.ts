@@ -193,9 +193,13 @@ export function inspectRepo(repoIn: string, access: 'write' | 'read-only', o: Pr
     try { out.branch = realGit(repo, ['symbolic-ref', '--short', 'HEAD']).trim() || null; } catch { notes.push('HEAD is detached; base branch set to "main", change it in the project file if needed.'); }
     try { out.clean = isClean(repo); if (!out.clean) notes.push('The main checkout has uncommitted changes: the merge gate refuses to merge until it is clean.'); } catch { /* no commit yet */ }
     try { realGit(repo, ['rev-parse', '--verify', 'HEAD']); } catch { (access === 'write' ? problems : notes).push('The repo has no commit yet: make a first commit so tasks have a base to branch from.'); }
-  } else if (access === 'write') {
-    problems.push('Not a git repository. The studio never initialises a folder it did not create: run "git init" and make a first commit there (with a .gitignore for the engine), then attach again. Or attach it as read-only to only watch it.');
-  } else notes.push('Not a git repository: the console can show it, but not its changes.');
+  } else {
+    // Common layout: the git repo is the engine sub-folder (Unity_Project_X/.git), not the folder the user picked. Say so instead of "not git".
+    const nested = safeList(repo).filter((n) => !n.startsWith('.') && existsSync(path.join(repo, n, '.git')));
+    const hint = nested.length ? ` The git repo is in a sub-folder: ${nested.map((n) => path.join(repo, n)).join(', ')}. Attach that folder instead.` : '';
+    if (access === 'write') problems.push(nested.length ? `This folder is not a git repository itself.${hint}` : 'Not a git repository. The studio never initialises a folder it did not create: run "git init" and make a first commit there (with a .gitignore for the engine), then attach again. Or attach it as read-only to only watch it.');
+    else notes.push(`Not a git repository: the console can show it, but not its changes.${hint}`);
+  }
   const eng = detectEngine(repo);
   out.engine = eng.engine; out.engineVersion = eng.version; out.engineDir = eng.sub;
   const preset = ENGINES.find((e) => e.id === eng.engine)!;

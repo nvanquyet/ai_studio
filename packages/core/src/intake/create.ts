@@ -12,7 +12,7 @@ export interface TaskCreated {
   level: 'L0' | 'L1' | 'L2'; reasons: string[]; assignee: string; reviewer: string | null; stages: string[]; warnings: string[];
 }
 
-interface RawAgent { id: string; name: string; status?: string; metadata?: { studio?: { department?: string; role?: string; project?: string; provider?: string | null } } }
+interface RawAgent { id: string; name: string; status?: string; lifecycleError?: string | null; metadata?: { studio?: { department?: string; role?: string; project?: string; provider?: string | null; account?: { id?: string } } } }
 
 /**
  * The single door for new work (CLI `pnpm intake` and the console's "New task"): picks the assignee (department lead), a reviewer from another
@@ -31,7 +31,14 @@ export async function createIntakeIssue(api: PaperclipApi, studio: StudioConfig,
     .filter((a) => a.metadata?.studio?.department && a.metadata.studio.project === project.id && a.status !== 'terminated' && a.status !== 'paused')
     .map((a) => ({ id: a.id, department: a.metadata!.studio!.department!, provider: a.metadata!.studio!.provider ?? null, isLead: a.metadata!.studio!.role === leadRole.get(a.metadata!.studio!.department!) }));
   const assignee = refs.find((a) => a.department === req.department && a.isLead) ?? refs.find((a) => a.department === req.department);
-  if (!assignee) throw new Error(`no active agent in department "${req.department}" for project "${project.id}" (seed the project first)`);
+  if (!assignee) {
+    // Say WHY: agents that exist but are paused usually failed Paperclip's login check (no account / API key on this machine).
+    const paused = raw.filter((a) => a.metadata?.studio?.project === project.id && a.metadata.studio.department === req.department && a.status === 'paused');
+    if (paused.length === 0) throw new Error(`no active agent in department "${req.department}" for project "${project.id}" (seed the project first)`);
+    const err = paused.map((a) => a.lifecycleError).find(Boolean);
+    const acc = paused.map((a) => a.metadata?.studio?.account?.id).find(Boolean);
+    throw new Error(`every agent in department "${req.department}" for project "${project.id}" is paused (${paused.length})${err ? `: ${err}` : ''}${acc ? ` Sign in account "${acc}" (pnpm accounts login ${acc}) or give it an API key, then resume the agents.` : ''}`);
+  }
   const pcProject = asList<{ id: string; name: string }>(await api.request('GET', `/companies/${company.id}/projects`), 'projects').find((p) => p.name === project.name);
   if (!pcProject) throw new Error(`Paperclip project "${project.name}" is missing (set the project up first)`);
 

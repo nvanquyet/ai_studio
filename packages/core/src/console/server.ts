@@ -147,6 +147,14 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
   }
 
   // ---- HTTP plumbing ----
+  /**
+   * A request the studio refuses (read-only project, not a git repo, path guard, unknown department...) is the caller's problem: 422 with the
+   * reason. A failure of Paperclip itself is re-thrown so the outer handler answers 502.
+   */
+  const refused = (res: ServerResponse, e: unknown) => {
+    if (e instanceof PaperclipHttpError) throw e;
+    return send(res, 422, { error: e instanceof Error ? e.message : String(e) });
+  };
   const send = (res: ServerResponse, code: number, body: unknown, type = 'application/json; charset=utf-8') => {
     res.writeHead(code, {
       'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
@@ -271,7 +279,11 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
         if (p === '/api/security') return send(res, 200, await securityView(await fctx()));
         if (p === '/api/skills') return send(res, 200, skillsView(await fctx()));
         if (p === '/api/costs') return send(res, 200, await costsView(await fctx()));
-        if (p === '/api/projects') return send(res, 200, await projectsView(await fctx()));
+        if (p === '/api/projects') {
+          // Project files this machine cannot load (e.g. a ${ROOT:x} not declared in its data/roots.yaml) are listed with the reason, not hidden.
+          const broken = config().projectErrors.map((e) => ({ id: e.id, name: e.id, broken: e.message, file: e.file }));
+          return send(res, 200, [...(await projectsView(await fctx())), ...broken]);
+        }
         if (p === '/api/ops') {
           const f = await fctx();
           return send(res, 200, { backups: listBackups(dirs.backups, now()), audit: auditStatus(auditFile(dataDir, f.studio.company.name)), hostJobs: hostJobsStatus(dataDir) });
@@ -376,8 +388,10 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
         if (p === '/api/tasks') {
           const f = await fctx(); const project = f.projects.find((x) => x.id === body.project);
           if (!project) return send(res, 422, { error: 'unknown project' });
-          const r = await createIntakeIssue(deps.api, f.studio, f.rules, project, { department: String(body.department ?? ''), title: String(body.title ?? ''), description: typeof body.description === 'string' ? body.description : '', labels: Array.isArray(body.labels) ? body.labels.map(String) : [], priority: body.priority as 'low' | 'medium' | 'high' | 'critical' | undefined }, { report: { dataDir, actor: ACTOR } });
-          return send(res, 200, r);
+          try {
+            const r = await createIntakeIssue(deps.api, f.studio, f.rules, project, { department: String(body.department ?? ''), title: String(body.title ?? ''), description: typeof body.description === 'string' ? body.description : '', labels: Array.isArray(body.labels) ? body.labels.map(String) : [], priority: body.priority as 'low' | 'medium' | 'high' | 'critical' | undefined }, { report: { dataDir, actor: ACTOR } });
+            return send(res, 200, r);
+          } catch (e) { return refused(res, e); }
         }
         let t = /^\/api\/tasks\/([A-Za-z0-9-]{3,40})\/gate$/.exec(p);
         if (t) {
@@ -397,8 +411,8 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
           const f = await fctx(); const project = f.projects.find((x) => x.id === t![1]);
           if (!project) return send(res, 422, { error: 'unknown project' });
           let lines: string[];
-          if (t[2] === 'setup') lines = await setupProject(deps.api, f.studio, project, f.vars);
-          else if (t[2] === 'seed') lines = [await deps.applyToAgents(project.id)];
+          if (t[2] === 'setup') { try { lines = await setupProject(deps.api, f.studio, project, f.vars); } catch (e) { return refused(res, e); } }
+          else if (t[2] === 'seed') { try { lines = [await deps.applyToAgents(project.id)]; } catch (e) { return refused(res, e); } }
           else { const r = await seedProjectRoutines(deps.api, f.studio, config().routines, project, { enable: body.enable === true }); lines = [`routines: created ${r.created.length}, updated ${r.updated.length}, unchanged ${r.unchanged.length}, skipped ${r.skipped.length}${body.enable === true ? ' (new ones active)' : ' (new ones paused)'}`]; }
           note([project.id], { area: 'project', action: `project ${t[2]}`, details: lines, design: { status: 'n/a', note: '' } });
           return send(res, 200, { ok: true, lines });

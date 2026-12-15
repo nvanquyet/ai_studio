@@ -95,6 +95,16 @@ describe('attach an existing repo', () => {
     expect(watch.root).toMatchObject({ name: 'workspace', isNew: true });
   });
 
+  it('points at the sub-folder when the git repo is the engine folder (002_Gem_Dig/Unity_Project_GemDig/.git)', () => {
+    const { o, game, workspace } = mk();
+    const dir = game('Gem', { unitySub: 'Unity_Project_Gem' });
+    const sub = path.join(dir, 'Unity_Project_Gem');
+    realGit(sub, ['init', '-q', '-b', 'main']);
+    expect(inspectRepo(dir, 'write', o).problems.join(' ')).toContain(`git repo is in a sub-folder: ${sub}`);
+    expect(inspectRepo(dir, 'read-only', o).notes.join(' ')).toContain('Attach that folder instead');
+    expect(path.dirname(path.dirname(sub))).toBe(workspace);
+  });
+
   it('attaches a git repo next to the studio: writes only the project file and the new root, never into the repo', () => {
     const { o, game, configDir } = mk();
     const dir = game('Bus_Up', { git: 'develop', unitySub: 'Unity_Project_Bus_Up' });

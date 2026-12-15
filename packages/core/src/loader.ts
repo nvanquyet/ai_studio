@@ -27,6 +27,11 @@ export interface LoadedConfig {
   rules: ApprovalRules;
   accounts: AccountsConfig;
   projects: ProjectConfig[];
+  /**
+   * Project files that could not be loaded (bad schema, a ${ROOT:x} this machine has not declared, unknown profile). They are left out so one
+   * broken project never takes the whole console down: config/projects is shared through git, data/roots.yaml is per machine.
+   */
+  projectErrors: { file: string; id: string; message: string }[];
 }
 
 /** Load config/studio.yaml, config/approval-rules.yaml and every config/projects/*.yaml under `configDir`. */
@@ -35,18 +40,19 @@ export function loadConfig(configDir: string, readdir: (d: string) => string[], 
   const studio = loadYaml(path.join(configDir, 'studio.yaml'), studioSchema, vars);
   const rules = loadYaml(path.join(configDir, 'approval-rules.yaml'), approvalRulesSchema);
   const projectsDir = path.join(configDir, 'projects');
-  const projects = readdir(projectsDir)
-    .filter((f) => f.endsWith('.yaml'))
-    .map((f) => loadYaml(path.join(projectsDir, f), projectSchema, vars));
-  for (const p of projects) {
-    if (!(p.profile in studio.profiles)) {
-      throw new Error(`project "${p.id}" uses unknown profile "${p.profile}"`);
-    }
+  const projects: ProjectConfig[] = []; const projectErrors: LoadedConfig['projectErrors'] = [];
+  for (const f of readdir(projectsDir).filter((n) => n.endsWith('.yaml'))) {
+    const file = path.join(projectsDir, f); const id = f.replace(/\.yaml$/, '');
+    try {
+      const p = loadYaml(file, projectSchema, vars);
+      if (!(p.profile in studio.profiles)) throw new Error(`project "${p.id}" uses unknown profile "${p.profile}"`);
+      projects.push(p);
+    } catch (e) { projectErrors.push({ file, id, message: e instanceof Error ? e.message : String(e) }); }
   }
   const accounts = loadYaml(path.join(configDir, 'accounts.yaml'), accountsSchema, vars);
   const issues = validateAccounts(studio, accounts, projects, homeDir);
   if (issues.length > 0) throw new Error('accounts.yaml / project accounts:\n' + issues.map((i) => `  - ${i.where}: ${i.message}`).join('\n'));
-  return { studio, rules, accounts, projects };
+  return { studio, rules, accounts, projects, projectErrors };
 }
 
 /** Load config/routines.yaml and check every agent it names exists in the studio config. */

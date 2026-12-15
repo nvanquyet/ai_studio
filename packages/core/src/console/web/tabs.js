@@ -185,6 +185,11 @@ export async function renderProjects(el) {
   clear(el).append(h('h2', {}, 'Projects', h('small', {}, 'set a project up, create its agents and routines')));
   const run = (id, what, body = {}) => act(async () => { const r = await post(`/studio-api/projects/${id}/${what}`, body); toast((r.lines || []).join(' | ') || 'Done'); renderProjects(el); return r; });
   for (const p of ps) {
+    if (p.broken) {
+      el.append(h('div', { class: 'proj' }, h('div', { class: 't' }, p.id, ' ', tag('cannot load on this PC', 'bad')), h('div', { class: 'small muted' }, p.file),
+        h('div', { class: 'small', style: 'color:var(--bad, #c33);white-space:pre-wrap' }, p.broken)));
+      continue;
+    }
     const watched = p.access === 'read-only';
     el.append(h('div', { class: 'proj' }, h('div', { class: 't' }, p.name, ' ', h('code', {}, p.id), ' ', tag(p.mode === 'attached' ? 'attached repo' : 'managed repo', 'mut'), watched ? tag('read-only', 'warn') : null),
       h('div', { class: 'small muted' }, `${p.engine} - profile ${p.profile} - base ${p.baseBranch} - test: ${p.test}`), h('div', { class: 'small muted' }, p.repo),

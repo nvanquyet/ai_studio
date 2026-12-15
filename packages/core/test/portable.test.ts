@@ -1,4 +1,5 @@
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -34,6 +35,18 @@ describe('workspace roots: projects can live outside the studio folder', () => {
   it('${ROOT:name} expands from roots.yaml, and an unknown root is a clear error', () => {
     expect(expandVars({ repo: '${ROOT:workspace}\\002_Gem_Dig' }, v).repo).toBe(path.join(ws, '002_Gem_Dig'));
     expect(() => expandVars({ repo: '${ROOT:nope}\\x' }, v)).toThrow(/unknown workspace root.*roots\.yaml/);
+  });
+  it('a project file this machine cannot load is skipped with its reason; the rest of the config still loads', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'roots-'));
+    try {
+      const cfgDir = path.join(tmp, 'ai-studio', 'config');
+      cpSync(path.join(install, 'config'), cfgDir, { recursive: true });
+      for (const f of readdirSync(path.join(cfgDir, 'projects'))) if (f !== 'demo.yaml') rmSync(path.join(cfgDir, 'projects', f));
+      writeFileSync(path.join(cfgDir, 'projects', 'far.yaml'), 'id: far\nname: Far\nrepo: ${ROOT:elsewhere}\\far\nprofile: lean\nengine: web\ntest: npm test\nmode: attached\n');
+      const cfg = loadConfig(cfgDir, (d) => readdirSync(d));
+      expect(cfg.projects.map((p) => p.id)).toEqual(['demo']);
+      expect(cfg.projectErrors).toEqual([expect.objectContaining({ id: 'far', message: expect.stringMatching(/unknown workspace root "\$\{ROOT:elsewhere\}"/) })]);
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
   });
   it('collapse picks the deepest root, so the studio\'s own folders keep their variables', () => {
     expect(collapseVars(path.join(ws, 'HoleFit'), v)).toBe('${ROOT:workspace}' + path.sep + 'HoleFit');
