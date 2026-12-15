@@ -11,6 +11,7 @@ and a live console (graph in 2D / 2.5D / 3D) where you approve cards and manage 
 | **Start everything (Windows, only Node 24+ needed)** | double-click `start-studio.cmd`, then open http://127.0.0.1:3200/studio/ and create the owner account |
 | See the company live, approve CTO cards, manage accounts | `pnpm console -- --open` -- [docs/CONSOLE.md](docs/CONSOLE.md) |
 | Choose which login or API key each project / model uses | [docs/ACCOUNTS.md](docs/ACCOUNTS.md), `pnpm accounts list` |
+| Put a team on a game I already have (anywhere on this PC) | console > New project > **Attach an existing folder** -- [docs/PROJECTS.md](docs/PROJECTS.md) |
 | Understand how an L2 decision reaches me | [docs/APPROVALS.md](docs/APPROVALS.md) |
 | Schedule standup / weekly report / security scan ... | [docs/ROUTINES.md](docs/ROUTINES.md), `pnpm seed-routines` |
 | Extend the system (modules, extension points, tests) | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
@@ -22,8 +23,14 @@ and a live console (graph in 2D / 2.5D / 3D) where you approve cards and manage 
 - `agents/` role prompts per department; `skills/` curated community skills (pinned in `skills/SKILLS-LOCK.yaml`)
 - `packages/core/` all logic: pure, unit-tested modules plus the CLIs and the console
 - `scripts/` setup, doctor, host jobs; `docs/` guides, ADRs, evidence screenshots, templates
+- `data/` (not in git) everything the studio writes at run time: account sessions, users, `roots.yaml`, `reports/` (change reports,
+  forecast), `audit/` (hash-chained log), `backups/` (encrypted), `secrets/` (DPAPI-protected backup passphrase). Older installs kept
+  reports/audit/backups/.secrets next to the studio; they are moved here automatically the first time the console or a CLI runs.
 
-Third-party sources are cloned to `../vendor/` (pinned, never edited). Game repos live in `../projects/`.
+Third-party sources are cloned to `../vendor/` (pinned, never edited).
+**The studio coordinates projects; it does not hold them.** A project repo can live anywhere under a declared root: `../projects/`
+(new repos the studio creates) or a workspace root of this machine (`data/roots.yaml`, e.g. the folder with your existing games).
+See [docs/PROJECTS.md](docs/PROJECTS.md).
 
 ## Everyday commands
 ```
@@ -39,7 +46,9 @@ pnpm accounts list | matrix | login <id>
 ```
 
 ## Hard rules
-1. Agents only work inside `../projects/*`. The `002_Gem_Dig` reference project is read-only.
+1. Agents only work inside a project repo that is below a declared root (`../projects` or `data/roots.yaml`), never inside or above
+   the studio, its data or `../vendor`. Folders in `readOnlyReferences` (e.g. `002_Gem_Dig`) can only be attached `access: read-only`.
+   The studio never runs `git init` or writes files in an attached repo.
 2. No secrets in files or git. API keys go in Paperclip secrets (encrypted at rest).
 3. Subscription logins are for personal use of the unmodified official CLIs only.
 4. PowerShell scripts must stay ASCII-only (Windows PowerShell 5.1 reads BOM-less UTF-8 as ANSI).

@@ -39,7 +39,8 @@ export function listBackups(outRoot: string, now = new Date()): BackupInfo[] {
   return out.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
 }
 
-export const auditFile = (personal: string, company: string) => path.join(personal, 'audit', `${company.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.ndjson`);
+/** Hash-chained audit log: ${DATA}\audit\<company>.ndjson (`dataDir` = ${DATA}). */
+export const auditFile = (dataDir: string, company: string) => path.join(dataDir, 'audit', `${company.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.ndjson`);
 const readChain = (file: string): ChainEntry[] => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as ChainEntry) : []);
 
 export interface AuditStatus { file: string; entries: number; verdict: ChainVerdict; lastAt: string | null }

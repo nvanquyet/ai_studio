@@ -110,7 +110,11 @@ export function applyConfigEdit(io: ConfigIo, edit: ConfigEdit, homeDir: string,
   try {
     const studio = studioSchema.parse(expandVars(parse(get('studio.yaml')), vars));
     const accounts = accountsSchema.parse(expandVars(parse(get('accounts.yaml')), vars));
-    const projects = io.list('projects').filter((n) => n.endsWith('.yaml')).map((f) => projectSchema.parse(expandVars(parse(get(`projects/${f}`)), vars)));
+    // Like loadConfig: a project file this machine cannot load (e.g. an undeclared ${ROOT:x}) is skipped, unless this edit touches it.
+    const projects = io.list('projects').filter((n) => n.endsWith('.yaml')).flatMap((f) => {
+      const rel = `projects/${f}`;
+      try { return [projectSchema.parse(expandVars(parse(get(rel)), vars))]; } catch (e) { if (texts.has(rel)) throw e; return []; }
+    });
     for (const p of projects) if (!(p.profile in studio.profiles)) issues.push(`project ${p.id}: unknown profile "${p.profile}"`);
     for (const i of validateAccounts(studio, accounts, projects, homeDir)) issues.push(`${i.where}: ${i.message}`);
   } catch (e) { issues.push(e instanceof Error ? e.message.split('\n').slice(0, 6).join(' | ') : String(e)); }

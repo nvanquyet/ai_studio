@@ -15,11 +15,16 @@ import { asList, type PaperclipApi } from '../paperclip/client.js';
 import { scanSecrets } from '../security/secrets.js';
 import { auditFile, auditStatus, listBackups } from '../ops/jobs.js';
 import { toCard, type CtoCard, type RawApproval } from './model.js';
+import { checkProject, worktreeDirOf } from '../pathGuard.js';
+import type { PathVars } from '../paths.js';
+import { studioDirs } from '../ops/studioData.js';
 
 export interface FeatureCtx {
   api: PaperclipApi;
   studio: StudioConfig; rules: ApprovalRules; accounts: AccountsConfig; projects: readonly ProjectConfig[];
-  personal: string; aiStudio: string; instanceDir: string;
+  aiStudio: string; instanceDir: string;
+  /** Path variables; the studio's runtime data (reports, audit, backups) is under vars.DATA (see ops/studioData.ts). */
+  vars: PathVars;
   companyId: string;
   now: Date;
 }
@@ -122,7 +127,7 @@ export async function taskDetail(ctx: FeatureCtx, projectId: string | null, ref:
     .map((c) => ({ who: c.authorAgentId ? roleOf(am.get(c.authorAgentId)) ?? 'agent' : c.authorUserId === 'local-board' ? 'CTO (you)' : 'system', at: c.createdAt, body: (c.body ?? '').slice(0, 6000) }))
     .sort((a, b) => (a.at < b.at ? -1 : 1));
   const ws = issue.currentExecutionWorkspace ?? null;
-  const base = ws?.baseRef ?? 'main';
+  const base = ws?.baseRef ?? project.baseBranch;
   const exists = !!ws && existsSync(ws.cwd);
   let files: TaskDetail['files'] = []; let diff = ''; let truncated = false;
   if (ws && exists) {
@@ -192,8 +197,8 @@ export async function securityView(ctx: FeatureCtx) {
   const lock = existsSync(lockFile) ? (parse(readFileSync(lockFile, 'utf8')) as { skills?: { department: string; skill: string; source: string; scan: string; findings: number; license?: string }[] }).skills ?? [] : [];
   const byScan: Record<string, number> = {};
   for (const s of lock) byScan[s.scan] = (byScan[s.scan] ?? 0) + 1;
-  const audit = auditStatus(auditFile(ctx.personal, ctx.studio.company.name));
-  const backups = listBackups(path.join(ctx.personal, 'backups'), ctx.now);
+  const audit = auditStatus(auditFile(ctx.vars.DATA, ctx.studio.company.name));
+  const backups = listBackups(studioDirs(ctx.vars.DATA).backups, ctx.now);
   let health: { databaseBackup?: { status?: string; latestBackup?: { ageHours?: number } | null } } = {};
   try { health = await ctx.api.request('GET', '/health'); } catch { /* ignore */ }
   const keys = ['master.key', 'decision-signing.key'].map((n) => ({ name: n, present: existsSync(path.join(ctx.instanceDir, 'secrets', n)) }));
@@ -207,7 +212,8 @@ export async function securityView(ctx: FeatureCtx) {
 
 /** Scan the tracked files of a project repo for secrets. Reports rule and location only, never the value. */
 export function scanProjectSecrets(project: ProjectConfig): { scanned: number; findings: { rule: string; file: string; line: number; redacted: string }[] } {
-  if (!existsSync(project.repo)) return { scanned: 0, findings: [] };
+  // A watched (read-only) folder may not be a git repo; never let `git ls-files` climb to an enclosing repo.
+  if (!existsSync(path.join(project.repo, '.git'))) return { scanned: 0, findings: [] };
   const files = realGit(project.repo, ['ls-files']).split('\n').filter(Boolean).slice(0, 3000);
   const findings: { rule: string; file: string; line: number; redacted: string }[] = []; let scanned = 0;
   for (const f of files) {
@@ -265,17 +271,20 @@ export async function usageView(ctx: FeatureCtx) {
 
 // ---------------------------------------------------------------- projects
 export async function projectsView(ctx: FeatureCtx) {
-  const all = await list<RawAgent>(ctx, `/companies/${ctx.companyId}/agents`, 'agents');
-  const pcs = await list<{ id: string; name: string }>(ctx, `/companies/${ctx.companyId}/projects`, 'projects');
-  const routines = await list<{ title: string; status?: string }>(ctx, `/companies/${ctx.companyId}/routines`, 'routines');
-  const issues = await list<RawIssue>(ctx, `/companies/${ctx.companyId}/issues?limit=500`, 'issues');
+  const [all, pcs, routines, issues] = await Promise.all([
+    list<RawAgent>(ctx, `/companies/${ctx.companyId}/agents`, 'agents'),
+    list<{ id: string; name: string }>(ctx, `/companies/${ctx.companyId}/projects`, 'projects'),
+    list<{ title: string; status?: string }>(ctx, `/companies/${ctx.companyId}/routines`, 'routines'),
+    list<RawIssue>(ctx, `/companies/${ctx.companyId}/issues?limit=500`, 'issues'),
+  ]);
   return ctx.projects.map((p) => {
     const pc = pcs.find((x) => x.name === p.name);
-    const wt = path.join(path.dirname(p.repo), '_worktrees', p.id);
+    const wt = worktreeDirOf(p, ctx.vars);
     const repoOk = existsSync(path.join(p.repo, '.git'));
     const rs = routines.filter((r) => r.title.startsWith(`[${p.id}] `));
     return {
       id: p.id, name: p.name, repo: p.repo, engine: p.engine, profile: p.profile, test: p.test.command,
+      mode: p.mode, access: p.access, baseBranch: p.baseBranch, worktreeDir: wt, pathProblems: checkProject(p, ctx.studio, ctx.vars),
       repoReady: repoOk, mainClean: repoOk ? (() => { try { return isClean(p.repo); } catch { return false; } })() : false, paperclipProject: !!pc,
       agents: all.filter((a) => a.metadata?.studio?.project === p.id && a.status !== 'terminated').length,
       routines: rs.length, routinesActive: rs.filter((r) => r.status === 'active').length,
@@ -286,8 +295,8 @@ export async function projectsView(ctx: FeatureCtx) {
 }
 
 // ---------------------------------------------------------------- ops (host jobs)
-export function hostJobsStatus(personal: string): { passphraseStored: boolean; tasks: { name: string; installed: boolean; next: string | null }[] } {
-  const passphraseStored = existsSync(path.join(personal, '.secrets', 'backup-passphrase.dpapi'));
+export function hostJobsStatus(dataDir: string): { passphraseStored: boolean; tasks: { name: string; installed: boolean; next: string | null }[] } {
+  const passphraseStored = existsSync(path.join(studioDirs(dataDir).secrets, 'backup-passphrase.dpapi'));
   const ps = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "foreach($n in 'AIStudio-Backup','AIStudio-AuditExport'){ $t=Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue; if($t){ $i=Get-ScheduledTaskInfo -TaskName $n; \"$n|1|$($i.NextRunTime)\" } else { \"$n|0|\" } }"], { encoding: 'utf8', timeout: 20_000 });
   const rows = (ps.stdout ?? '').split(/\r?\n/).filter(Boolean).map((l) => l.split('|'));
   return { passphraseStored, tasks: ['AIStudio-Backup', 'AIStudio-AuditExport'].map((name) => { const r = rows.find((x) => x[0] === name); return { name, installed: r?.[1] === '1', next: r?.[2] || null }; }) };

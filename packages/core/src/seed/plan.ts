@@ -79,7 +79,9 @@ export function planSeed(studio: StudioConfig, accounts: AccountsConfig, project
   const warnings: string[] = [];
   const depts = departmentsForProfile(studio, project.profile);
 
-  const guardVerdict = checkWorkingDir(project.repo, guard);
+  const guardVerdict: { ok: boolean; reason?: string } = project.access === 'read-only'
+    ? { ok: false, reason: 'read-only project: it is watched from the console, no agents work on it' }
+    : checkWorkingDir(project.repo, guard);
   if (!guardVerdict.ok) {
     return {
       company: { name: studio.company.name, description: studio.company.mission },

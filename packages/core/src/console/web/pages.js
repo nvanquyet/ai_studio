@@ -5,23 +5,73 @@ const usd = (n) => '$' + (n ?? 0).toFixed(n >= 100 ? 0 : 2);
 const num = (n) => (n >= 1e6 ? (n / 1e6).toFixed(2) + ' M' : n >= 1e3 ? (n / 1e3).toFixed(1) + ' k' : String(n ?? 0));
 const bar = (pct) => h('div', { class: 'bar' }, h('i', { class: pct >= 100 ? 'bad' : pct >= 80 ? 'warn' : '', style: `width:${Math.min(100, pct ?? 0)}%` }));
 const field = (label, input, hint) => h('div', { class: 'field' }, h('label', {}, label), input, hint ? h('small', { class: 'muted' }, hint) : null);
-const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 38);
+// Same rule as the config schema's project id (a letter first, 2-32 chars).
+const ID_RE = /^[a-z][a-z0-9-]{1,31}$/;
+const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+/, '').slice(0, 32).replace(/-+$/, '');
 
 // ================================================================ New project wizard
 export async function renderNewProject(el, { onCreated }) {
   clear(el).append(h('p', { class: 'muted' }, 'Loading...'));
   let cat;
   try { cat = await get('/studio-api/engines'); } catch (e) { return clear(el).append(h('p', { class: 'muted' }, 'Could not load: ' + e.message)); }
-  const s = { step: 0, name: '', id: '', idTouched: false, brief: '', engine: 'unity', version: '', mcp: new Set(), customMcp: [], test: '', testTouched: false, gddText: '', gddName: '', profile: 'lean' };
+  const s = { mode: 'create', step: 0, name: '', id: '', idTouched: false, brief: '', engine: 'unity', version: '', mcp: new Set(), customMcp: [], test: '', testTouched: false, gddText: '', gddName: '', profile: 'lean', root: 'projects',
+    repo: '', access: 'write', insp: null };
   const eng = () => cat.engines.find((e) => e.id === s.engine);
   const STEPS = ['Basics', 'Engine & tools', 'Design docs', 'Review'];
 
   function draw() {
     clear(el);
-    el.append(h('div', { class: 'pagehead' }, h('div', {}, h('h2', {}, 'New project'), h('p', {}, 'A project is one game: its own repo, agents, tasks, budget and dashboard.'))));
+    el.append(h('div', { class: 'pagehead' }, h('div', {}, h('h2', {}, 'New project'), h('p', {}, 'A project is one game: its own repo, agents, tasks, budget and dashboard. The repo can live anywhere on this PC; the studio only coordinates it.'))));
+    el.append(h('div', { class: 'choices', style: 'margin-bottom:12px' },
+      h('div', { class: 'choice' + (s.mode === 'create' ? ' on' : ''), onclick: () => { s.mode = 'create'; draw(); } }, h('b', {}, 'Create a new repo'), h('small', {}, 'scaffold + git init')),
+      h('div', { class: 'choice' + (s.mode === 'attach' ? ' on' : ''), onclick: () => { s.mode = 'attach'; draw(); } }, h('b', {}, 'Attach an existing folder'), h('small', {}, 'a game you already have; nothing is written into it'))));
+    if (s.mode === 'attach') { el.append(h('div', { class: 'panel' }, attach())); return; }
     el.append(h('div', { class: 'steps' }, STEPS.map((t, i) => h('span', { class: i === s.step ? 'on' : '' }, `${i + 1}. ${t}`))));
     const body = [basics, engine, docs, review][s.step]();
     el.append(h('div', { class: 'panel' }, body));
+  }
+
+  function attach() {
+    const repo = h('input', { value: s.repo, placeholder: 'full path of the game folder, e.g. D:\\Games\\HoleFit', style: 'flex:1' });
+    repo.addEventListener('input', () => { s.repo = repo.value; s.insp = null; });
+    const access = h('select', {}, [['write', 'Agents work on it (needs a git repo)'], ['read-only', 'Watch only (no agents, no merges)']].map(([v, t]) => h('option', { value: v, selected: v === s.access }, t)));
+    access.addEventListener('change', () => { s.access = access.value; s.insp = null; draw(); });
+    const inspect = h('button', {}, 'Check folder');
+    inspect.addEventListener('click', async () => {
+      inspect.disabled = true;
+      try { s.insp = await post('/studio-api/projects/inspect', { repo: s.repo, access: s.access }); if (!s.idTouched) { s.id = s.insp.suggestedId; s.name = s.name || s.insp.suggestedName; } s.test = s.insp.testCommand; s.testTouched = false; }
+      catch (err) { toast(err.message, true); }
+      draw();
+    });
+    const out = [h('h3', {}, 'Attach an existing folder'), h('p', { class: 'muted small' }, 'Registers the folder as a project. Only config/projects/<id>.yaml is written (and, if the folder is under no known workspace root, its parent becomes one on this PC). The studio never runs git init, never adds files and never commits in an attached folder.'),
+      h('div', { class: 'row', style: 'display:flex;gap:8px;align-items:center' }, repo, inspect), field('Access', access)];
+    const i = s.insp;
+    if (i) {
+      const rows = [['Git', i.isGit ? `yes, branch ${i.branch ?? '(detached)'}${i.clean === false ? ' - has uncommitted changes' : ''}` : 'no'],
+        ['Engine', `${i.engine}${i.engineVersion ? ' ' + i.engineVersion : ''}${i.engineDir ? ' (in ' + i.engineDir + '/)' : ''}`],
+        ['Workspace root', i.root ? `${i.root.name} = ${i.root.dir}${i.root.isNew ? ' (will be added)' : ''}` : '-'],
+        ['Agent docs', [i.hasAgentDocs.claudeMd ? 'CLAUDE.md' : null, i.hasAgentDocs.agentsMd ? 'AGENTS.md' : null].filter(Boolean).join(', ') || 'none']];
+      out.push(h('table', {}, h('tbody', {}, rows.map(([k, v]) => h('tr', {}, h('td', { class: 'muted' }, k), h('td', {}, v))))));
+      for (const p of i.problems) out.push(h('p', { class: 'small', style: 'color:var(--bad, #c33)' }, p));
+      for (const n of i.notes) out.push(h('p', { class: 'small muted' }, n));
+      if (!i.problems.length) {
+        const name = h('input', { value: s.name }); name.addEventListener('input', () => { s.name = name.value; });
+        const id = h('input', { value: s.id }); id.addEventListener('input', () => { s.idTouched = true; s.id = id.value; });
+        const test = h('input', { value: s.test }); test.addEventListener('input', () => { s.test = test.value; s.testTouched = true; });
+        const prof = h('select', {}, cat.profiles.map((p) => h('option', { value: p, selected: p === s.profile }, p))); prof.addEventListener('change', () => { s.profile = prof.value; });
+        const btn = h('button', { class: 'primary' }, 'Attach project');
+        btn.addEventListener('click', async () => {
+          if (!s.name.trim() || !ID_RE.test(s.id)) return toast('Give a name and a valid id (2-32 chars: a-z, 0-9, dash; starts with a letter).', true);
+          btn.disabled = true; btn.textContent = 'Attaching...';
+          try { const r = await post('/studio-api/projects/attach', { id: s.id, name: s.name.trim(), repo: i.repo, profile: s.profile, access: s.access, testCommand: s.test }); toast('Project attached'); onCreated(r); }
+          catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = 'Attach project'; }
+        });
+        out.push(h('div', { class: 'row2' }, field('Project name', name), field('Project id', id)),
+          s.access === 'write' ? h('div', { class: 'row2' }, field('QA test command', test, 'Runs in the task worktree before review.'), field('Departments to staff', prof)) : null,
+          h('div', { class: 'actions' }, btn));
+      }
+    }
+    return h('div', {}, out);
   }
   const nav = (next, nextLabel = 'Next', ok = true) => h('div', { class: 'actions' },
     s.step > 0 ? h('button', { onclick: () => { s.step--; draw(); } }, 'Back') : null,
@@ -34,8 +84,11 @@ export async function renderNewProject(el, { onCreated }) {
     id.addEventListener('input', () => { s.idTouched = true; s.id = id.value; });
     const brief = h('textarea', { placeholder: 'One paragraph: what is the game, who plays it, what makes it fun. Agents read this first.' }); brief.value = s.brief;
     brief.addEventListener('input', () => { s.brief = brief.value; });
-    return h('div', {}, field('Project name', name), field('Project id', id, 'Lowercase letters, digits and dashes. Becomes the folder name under projects/.'), field('Brief (optional)', brief),
-      nav(() => { if (!s.name.trim() || !/^[a-z0-9][a-z0-9-]{1,38}$/.test(s.id)) return toast('Give a name and a valid id (2-39 chars: a-z, 0-9, dash).', true); s.step = 1; draw(); }));
+    const root = h('select', {}, Object.entries(cat.roots ?? { projects: '' }).map(([k, v]) => h('option', { value: k, selected: k === s.root }, `${k}  (${v})`)));
+    root.addEventListener('change', () => { s.root = root.value; });
+    return h('div', {}, field('Project name', name), field('Project id', id, 'Lowercase letters, digits and dashes, starting with a letter. Becomes the repo folder name.'),
+      field('Create the repo under', root, 'projects = the studio\'s own projects folder; other entries are workspace roots of this PC (data/roots.yaml).'), field('Brief (optional)', brief),
+      nav(() => { if (!s.name.trim() || !ID_RE.test(s.id)) return toast('Give a name and a valid id (2-32 chars: a-z, 0-9, dash; starts with a letter).', true); s.step = 1; draw(); }));
   }
 
   function engine() {
@@ -79,7 +132,7 @@ export async function renderNewProject(el, { onCreated }) {
     btn.addEventListener('click', async () => {
       btn.disabled = true; btn.textContent = 'Creating...';
       try {
-        const r = await post('/studio-api/projects/create', { id: s.id, name: s.name.trim(), engine: s.engine, engineVersion: s.version, profile: s.profile, brief: s.brief, gddText: s.gddText, gddName: s.gddName, mcp, testCommand: s.test });
+        const r = await post('/studio-api/projects/create', { id: s.id, name: s.name.trim(), engine: s.engine, engineVersion: s.version, profile: s.profile, brief: s.brief, gddText: s.gddText, gddName: s.gddName, mcp, testCommand: s.test, ...(s.root !== 'projects' ? { root: s.root } : {}) });
         toast('Project created'); onCreated(r);
       } catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = 'Create project'; }
     });

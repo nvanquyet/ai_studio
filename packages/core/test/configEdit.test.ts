@@ -16,6 +16,8 @@ function memIo() {
   for (const rel of ['studio.yaml', 'accounts.yaml', 'approval-rules.yaml']) files.set(rel, readFileSync(path.join(root, rel), 'utf8'));
   files.set('accounts.yaml', files.get('accounts.yaml') + '\n  claude-work:\n    provider: claude\n    kind: subscription\n    label: second account\n    home: C:\\Users\\QuyetNV\\.ai-studio\\accounts\\claude-work\n');
   for (const f of readdirSync(path.join(root, 'projects'))) files.set(`projects/${f}`, readFileSync(path.join(root, 'projects', f), 'utf8'));
+  // A second, test-only project, so the tests never depend on which projects the real install has.
+  files.set('projects/sandbox.yaml', 'version: 1\nid: sandbox\nname: Sandbox (test only)\nrepo: ${PROJECTS}\\sandbox\nengine: none\nprofile: lean\ntest:\n  command: node --version\n');
   const writes: string[] = [];
   const io: ConfigIo = {
     read: (r) => { const t = files.get(r); if (t === undefined) throw new Error('missing ' + r); return t; },

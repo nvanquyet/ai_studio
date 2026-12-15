@@ -32,6 +32,12 @@ describe('planSeed', () => {
     expect(gem.problems[0]).toMatch(/denied path/);
   });
 
+  it('a read-only (watched) project gets no agents, wherever it is', () => {
+    const watched = planSeed(studio, accounts, mkProject({ access: 'read-only' }), none, guard);
+    expect(watched.agents).toHaveLength(0);
+    expect(watched.problems[0]).toMatch(/read-only project/);
+  });
+
   it('every agent cwd is the project repo and role is a valid Paperclip role', () => {
     const plan = planSeed(studio, accounts, mkProject(), none, guard);
     const roles = new Set(['ceo', 'cto', 'cmo', 'cfo', 'security', 'engineer', 'designer', 'pm', 'qa', 'devops', 'researcher', 'general']);

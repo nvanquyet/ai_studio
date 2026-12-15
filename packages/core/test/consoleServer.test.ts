@@ -1,4 +1,4 @@
-import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +12,8 @@ const configDir = path.join(tmp, 'config');
 cpSync(path.resolve(here, '../../../config'), configDir, { recursive: true });
 // API-key accounts for the key-storing tests (the real registry ships none: keys are added by the user)
 appendFileSync(path.join(configDir, 'accounts.yaml'), '\n  claude-api-demo:\n    provider: claude\n    kind: api_key\n    label: demo\n    secretRef: DEMO_ANTHROPIC_KEY\n');
+// A second, test-only project, so the tests never depend on which projects the real install has.
+writeFileSync(path.join(configDir, 'projects', 'sandbox.yaml'), 'version: 1\nid: sandbox\nname: Sandbox (test only)\nrepo: ${PROJECTS}\\sandbox\nengine: none\nprofile: lean\ntest:\n  command: node --version\n');
 
 const CID = '11111111-1111-1111-1111-111111111111';
 const APPROVAL = '22222222-2222-2222-2222-222222222222';

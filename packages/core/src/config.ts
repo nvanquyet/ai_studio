@@ -69,7 +69,10 @@ export const studioSchema = z
   .object({
     version: z.literal(1),
     company: z.object({ name: z.string().min(1), mission: z.string().default('') }),
-    /** Folders agents may read about but never write to or use as a working directory (for example a reference project). Supports ${PERSONAL} etc. */
+    /**
+     * Folders agents may read about but never write to or use as a working directory (for example a finished reference game). Supports ${PERSONAL},
+     * ${ROOT:<name>} etc. A project may still point at one with `access: read-only` (console view only, no agents).
+     */
     readOnlyReferences: z.array(z.string().min(1)).default([]),
     /** provider key (claude, openai, google, nous, local) -> limits */
     providers: z.record(z.string(), providerSchema).default({}),
@@ -126,8 +129,22 @@ export const projectSchema = z
     version: z.literal(1),
     id: idSchema,
     name: z.string().min(1),
-    /** Absolute path of the project repo. Must be under an allowed root (checked by pathGuard). */
+    /**
+     * Absolute path of the project repo. It can be anywhere under a declared root: ${PROJECTS} (new projects made by the studio) or a
+     * workspace root of this machine, ${ROOT:<name>} (see paths.ts). Checked by pathGuard `checkProject`.
+     */
     repo: z.string().min(1),
+    /**
+     * managed: the studio created the repo and may initialise it (git init, scaffold).
+     * attached: an existing repo the studio only coordinates; it never initialises it or writes scaffold files into it.
+     */
+    mode: z.enum(['managed', 'attached']).default('managed'),
+    /** read-only: visible in the console (status, secret scan, reports) but no agents, tasks or merges. Allowed inside readOnlyReferences. */
+    access: z.enum(['write', 'read-only']).default('write'),
+    /** Branch tasks start from and merge into. */
+    baseBranch: z.string().regex(/^[A-Za-z0-9._/-]{1,100}$/, 'baseBranch must be a plain git branch name').default('main'),
+    /** Where per-task git worktrees go (outside the repo). Default ${PROJECTS}\_worktrees\<id>. */
+    worktreeDir: z.string().min(1).optional(),
     engine: z.string().min(1),
     /** Engine version the project is pinned to (informational for agents, written into CLAUDE.md). */
     engineVersion: z.string().optional(),

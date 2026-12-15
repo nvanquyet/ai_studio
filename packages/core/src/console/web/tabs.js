@@ -184,10 +184,22 @@ export async function renderProjects(el) {
   let ps; try { ps = await get('/studio-api/projects'); } catch (e) { return fail(el, e); }
   clear(el).append(h('h2', {}, 'Projects', h('small', {}, 'set a project up, create its agents and routines')));
   const run = (id, what, body = {}) => act(async () => { const r = await post(`/studio-api/projects/${id}/${what}`, body); toast((r.lines || []).join(' | ') || 'Done'); renderProjects(el); return r; });
-  for (const p of ps) el.append(h('div', { class: 'proj' }, h('div', { class: 't' }, p.name, ' ', h('code', {}, p.id)),
-    h('div', { class: 'small muted' }, `${p.engine} - profile ${p.profile} - test: ${p.test}`), h('div', { class: 'small muted' }, p.repo),
-    h('div', {}, tag(p.repoReady ? 'git repo ready' : 'repo missing', p.repoReady ? 'ok' : 'bad'), tag(p.mainClean ? 'main clean' : 'main has changes', p.mainClean ? 'ok' : 'warn'), tag(p.paperclipProject ? 'Paperclip project ok' : 'no Paperclip project', p.paperclipProject ? 'ok' : 'bad'), tag(`${p.agents} agents`, p.agents ? 'ok' : 'bad'), tag(`${p.routines} routines (${p.routinesActive} active)`), tag(`${p.openTasks} open tasks`), tag(`${p.worktrees} worktrees`, 'mut')),
-    h('div', { class: 'gatebar' }, h('button', { onclick: () => run(p.id, 'setup') }, 'Set up repo + Paperclip project'), h('button', { onclick: () => run(p.id, 'seed') }, 'Create / update agents'), h('button', { onclick: () => run(p.id, 'routines', { enable: false }) }, 'Create routines (paused)'), h('button', { onclick: () => run(p.id, 'routines', { enable: true }) }, 'Create routines and switch on'))));
+  for (const p of ps) {
+    if (p.broken) {
+      el.append(h('div', { class: 'proj' }, h('div', { class: 't' }, p.id, ' ', tag('cannot load on this PC', 'bad')), h('div', { class: 'small muted' }, p.file),
+        h('div', { class: 'small', style: 'color:var(--bad, #c33);white-space:pre-wrap' }, p.broken)));
+      continue;
+    }
+    const watched = p.access === 'read-only';
+    el.append(h('div', { class: 'proj' }, h('div', { class: 't' }, p.name, ' ', h('code', {}, p.id), ' ', tag(p.mode === 'attached' ? 'attached repo' : 'managed repo', 'mut'), watched ? tag('read-only', 'warn') : null),
+      h('div', { class: 'small muted' }, `${p.engine} - profile ${p.profile} - base ${p.baseBranch} - test: ${p.test}`), h('div', { class: 'small muted' }, p.repo),
+      watched ? null : h('div', { class: 'small muted' }, 'worktrees: ' + p.worktreeDir),
+      ...(p.pathProblems ?? []).map((x) => h('div', { class: 'small', style: 'color:var(--bad, #c33)' }, 'Path problem: ' + x)),
+      h('div', {}, tag(p.repoReady ? 'git repo ready' : 'not a git repo', p.repoReady ? 'ok' : watched ? 'mut' : 'bad'), p.repoReady ? tag(p.mainClean ? 'main clean' : 'main has changes', p.mainClean ? 'ok' : 'warn') : null,
+        watched ? null : [tag(p.paperclipProject ? 'Paperclip project ok' : 'no Paperclip project', p.paperclipProject ? 'ok' : 'bad'), tag(`${p.agents} agents`, p.agents ? 'ok' : 'bad'), tag(`${p.routines} routines (${p.routinesActive} active)`), tag(`${p.openTasks} open tasks`), tag(`${p.worktrees} worktrees`, 'mut')]),
+      watched ? h('p', { class: 'small muted' }, 'Watched only: no agents, tasks or merges. Change access to write in config/projects/' + p.id + '.yaml (and make it a git repo) to put a team on it.')
+        : h('div', { class: 'gatebar' }, h('button', { onclick: () => run(p.id, 'setup') }, p.mode === 'attached' ? 'Register in Paperclip (repo untouched)' : 'Set up repo + Paperclip project'), h('button', { onclick: () => run(p.id, 'seed') }, 'Create / update agents'), h('button', { onclick: () => run(p.id, 'routines', { enable: false }) }, 'Create routines (paused)'), h('button', { onclick: () => run(p.id, 'routines', { enable: true }) }, 'Create routines and switch on'))));
+  }
 }
 
 // ================================================================ Ops

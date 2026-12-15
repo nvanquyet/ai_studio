@@ -21,8 +21,17 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $personal = Split-Path -Parent $root
-$secretDir = Join-Path $personal '.secrets'
+# Runtime data of the studio lives in ai-studio\data (or STUDIO_DATA_DIR), next to the account sessions; never in the workspace.
+$dataDir = if ($env:STUDIO_DATA_DIR) { $env:STUDIO_DATA_DIR } else { Join-Path $root 'data' }
+$secretDir = Join-Path $dataDir 'secrets'
 $secretFile = Join-Path $secretDir 'backup-passphrase.dpapi'
+# One-time move from the old location (Personal\.secrets). DPAPI protection does not depend on the path.
+$legacySecret = Join-Path (Join-Path $personal '.secrets') 'backup-passphrase.dpapi'
+if ((Test-Path $legacySecret) -and -not (Test-Path $secretFile)) {
+  New-Item -ItemType Directory -Force $secretDir | Out-Null
+  Move-Item -LiteralPath $legacySecret -Destination $secretFile
+  Write-Host "moved the stored passphrase to $secretFile"
+}
 $self = $MyInvocation.MyCommand.Path
 
 if ($SetPassphrase) {

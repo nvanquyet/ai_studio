@@ -42,7 +42,7 @@ export interface GateOptions {
   ctoApproved?: boolean;
   security?: 'none' | 'low' | 'medium' | 'high' | 'critical';
   /** where to write the project's change report, and who is acting. Omit to write no report. */
-  report?: { personal: string; actor: string };
+  report?: { dataDir: string; actor: string };
 }
 
 /**
@@ -54,9 +54,10 @@ export async function runGate(api: PaperclipApi, rules: ApprovalRules, project: 
   const issue = await api.request<GateIssue>('GET', `/issues/${issueRef}`);
   const ident = issue.identifier ?? issue.id;
   const base: GateReport = { issue: { id: issue.id, identifier: ident, title: issue.title, status: issue.status }, workspace: null, paths: [], qa: 'not_run', qaTail: '', state: null, decision: null, card: null, cardNote: '', secrets: [], merged: null, stopped: null };
+  if (project.access === 'read-only') return { ...base, stopped: `project "${project.id}" is read-only: nothing is ever merged into it` };
   const ws = issue.currentExecutionWorkspace;
   if (!ws) return { ...base, stopped: 'issue has no execution workspace (no worktree to merge)' };
-  const baseRef = ws.baseRef ?? 'main';
+  const baseRef = ws.baseRef ?? project.baseBranch;
   const state = issueGateState(issue);
   if (!state.finished) return { ...base, workspace: { cwd: ws.cwd, branch: ws.branchName, base: baseRef }, state, stopped: `not finished: issue status "${issue.status}"` };
 
@@ -92,9 +93,9 @@ export async function runGate(api: PaperclipApi, rules: ApprovalRules, project: 
   }
   if (opts.report && opts.apply) {
     const designFiles = paths.filter((p) => matchesAny(p, rules.l2.paths));
-    if (report.merged) recordChange(opts.report.personal, project.id, { at: new Date(), area: 'merge', actor: opts.report.actor, action: `${ident} merged into ${baseRef} (${report.merged.sha.slice(0, 10)})`, details: [`task: ${issue.title}`, `files: ${paths.join(', ') || '(none)'}`, `qa: ${qa}; cross-review: ${state.crossReview}; level ${decision.level}`, ...(card?.step === 'approved' ? [`CTO card ${card.approvalId} approved`] : [])],
+    if (report.merged) recordChange(opts.report.dataDir, project.id, { at: new Date(), area: 'merge', actor: opts.report.actor, action: `${ident} merged into ${baseRef} (${report.merged.sha.slice(0, 10)})`, details: [`task: ${issue.title}`, `files: ${paths.join(', ') || '(none)'}`, `qa: ${qa}; cross-review: ${state.crossReview}; level ${decision.level}`, ...(card?.step === 'approved' ? [`CTO card ${card.approvalId} approved`] : [])],
       design: designFiles.length ? { status: 'deviates', note: `changes design files (${designFiles.join(', ')}) with the CTO's approval` } : { status: 'matches', note: 'no design file touched' } });
-    else if (card?.step === 'requested') recordChange(opts.report.personal, project.id, { at: new Date(), area: 'gate', actor: opts.report.actor, action: `${ident}: CTO approval card created`, details: [`why: ${decision.reasons.join('; ')}`, `files: ${paths.join(', ')}`], design: { status: 'deviates', note: 'a design change waits for the CTO' } });
+    else if (card?.step === 'requested') recordChange(opts.report.dataDir, project.id, { at: new Date(), area: 'gate', actor: opts.report.actor, action: `${ident}: CTO approval card created`, details: [`why: ${decision.reasons.join('; ')}`, `files: ${paths.join(', ')}`], design: { status: 'deviates', note: 'a design change waits for the CTO' } });
   }
   return report;
 }

@@ -14,14 +14,15 @@ import { readdirSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { ADAPTER_OF_PROVIDER, LOGIN } from '../accountsStatus.js';
-import { collapseVars, pathVarsFor } from '../paths.js';
+import { pathVarsFor, saveRoot } from '../paths.js';
 import { createAuth } from './auth.js';
-import { ENGINES, createProjectFiles } from './newProject.js';
+import { ENGINES, attachProject, createProjectFiles, inspectRepo, type AttachProjectSpec, type NewProjectSpec, type ProjectFilesContext } from './newProject.js';
 import { usageView } from './features.js';
 import { HOME_ENV, defaultSessionDir, isDefaultSession } from '../accounts.js';
 import { runGate } from '../gate/runGate.js';
 import { createIntakeIssue } from '../intake/create.js';
-import { setupProject, studioPaths } from '../seed/projectSetup.js';
+import { setupProject } from '../seed/projectSetup.js';
+import { studioDataFor } from '../ops/studioData.js';
 import { seedProjectRoutines } from '../routines/routines.js';
 import { exportAudit, auditFile, auditStatus, listBackups, runBackup } from '../ops/jobs.js';
 import { COMPANY_REPORT, readReport, recordChange, type ChangeEntry } from '../ops/changeReport.js';
@@ -63,7 +64,8 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
   const pollMs = opts.pollMs ?? 2000;
   const loginTtl = opts.loginTtlMs ?? 60_000;
 
-  const vars = pathVarsFor(deps.configDir);
+  /** Read fresh each time: the attach flow can add a workspace root while the console runs. */
+  const vars = () => pathVarsFor(deps.configDir);
   const auth = deps.dataDir ? createAuth(deps.dataDir) : null;
   let port = opts.port ?? 3200;
   let allowedHosts = new Set<string>();
@@ -73,7 +75,8 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
     return { ...c, routines: loadRoutines(deps.configDir, c.studio) };
   };
 
-  const personal = path.resolve(deps.configDir, '..', '..');
+  // The studio's runtime data (reports, audit, backups, host-job secrets) lives under ${DATA}; older sibling folders are moved there once.
+  const { vars: { DATA: dataDir }, dirs } = studioDataFor(deps.configDir);
   const aiStudio = path.resolve(deps.configDir, '..');
   const instanceDir = process.env.PAPERCLIP_INSTANCE_DIR ?? path.join(deps.homeDir, '.paperclip', 'instances', 'default');
   const ACTOR = 'CTO (console)';
@@ -106,13 +109,18 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
     return buildSnapshot({ studio: cfg.studio, projects: cfg.projects, project, agents, issues, approvals, routines, runs, activity, paperclipProjectId: pc?.id ?? null, now: now() });
   }
 
+  const projectCtx = (): ProjectFilesContext => {
+    const v = vars();
+    return { configDir: deps.configDir, studio: config().studio, vars: v, saveRoot: (name, dir) => pathVarsFor(deps.configDir, process.env, saveRoot(v.DATA, name, dir)) };
+  };
+
   async function fctx(): Promise<FeatureCtx> {
     const c = config();
-    return { api: deps.api, studio: c.studio, rules: c.rules, accounts: c.accounts, projects: c.projects, personal, aiStudio, instanceDir, companyId: await company(), now: now() };
+    return { api: deps.api, studio: c.studio, rules: c.rules, accounts: c.accounts, projects: c.projects, aiStudio, instanceDir, vars: vars(), companyId: await company(), now: now() };
   }
   /** Write an entry to each project's report (or the company report when none). Never throws: a report problem must not undo the action. */
   const note = (projects: readonly string[], e: Omit<ChangeEntry, 'at' | 'actor'> & { actor?: string }) => {
-    try { for (const p of projects.length ? projects : [COMPANY_REPORT]) recordChange(personal, p === COMPANY_REPORT ? null : p, { at: now(), actor: ACTOR, ...e }); } catch { /* keep going */ }
+    try { for (const p of projects.length ? projects : [COMPANY_REPORT]) recordChange(dataDir, p === COMPANY_REPORT ? null : p, { at: now(), actor: ACTOR, ...e }); } catch { /* keep going */ }
   };
   const projectOfIssue = async (issueId: string | null | undefined): Promise<string[]> => {
     if (!issueId) return [];
@@ -139,6 +147,14 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
   }
 
   // ---- HTTP plumbing ----
+  /**
+   * A request the studio refuses (read-only project, not a git repo, path guard, unknown department...) is the caller's problem: 422 with the
+   * reason. A failure of Paperclip itself is re-thrown so the outer handler answers 502.
+   */
+  const refused = (res: ServerResponse, e: unknown) => {
+    if (e instanceof PaperclipHttpError) throw e;
+    return send(res, 422, { error: e instanceof Error ? e.message : String(e) });
+  };
   const send = (res: ServerResponse, code: number, body: unknown, type = 'application/json; charset=utf-8') => {
     res.writeHead(code, {
       'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
@@ -256,22 +272,26 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
         }
         if (p === '/api/me') return send(res, 200, { user: me, auth: !!auth });
         if (p === '/api/users') return me?.role === 'owner' && auth ? send(res, 200, { users: auth.list() }) : send(res, 403, { error: 'owners only' });
-        if (p === '/api/engines') return send(res, 200, { engines: ENGINES.map((e) => ({ ...e, testCommand: e.testCommand(e.versions[0] ?? '') })), profiles: Object.keys(config().studio.profiles) });
+        if (p === '/api/engines') return send(res, 200, { engines: ENGINES.map((e) => ({ ...e, testCommand: e.testCommand(e.versions[0] ?? '') })), profiles: Object.keys(config().studio.profiles), roots: { projects: vars().PROJECTS, ...vars().roots } });
         if (p === '/api/usage') return send(res, 200, await usageView(await fctx()));
         if (p === '/api/org') return send(res, 200, await orgView(await fctx(), url.searchParams.get('project')));
         if (p === '/api/forecast') return send(res, 200, await forecastView(await fctx(), url.searchParams.get('project')));
         if (p === '/api/security') return send(res, 200, await securityView(await fctx()));
         if (p === '/api/skills') return send(res, 200, skillsView(await fctx()));
         if (p === '/api/costs') return send(res, 200, await costsView(await fctx()));
-        if (p === '/api/projects') return send(res, 200, await projectsView(await fctx()));
+        if (p === '/api/projects') {
+          // Project files this machine cannot load (e.g. a ${ROOT:x} not declared in its data/roots.yaml) are listed with the reason, not hidden.
+          const broken = config().projectErrors.map((e) => ({ id: e.id, name: e.id, broken: e.message, file: e.file }));
+          return send(res, 200, [...(await projectsView(await fctx())), ...broken]);
+        }
         if (p === '/api/ops') {
           const f = await fctx();
-          return send(res, 200, { backups: listBackups(path.join(personal, 'backups'), now()), audit: auditStatus(auditFile(personal, f.studio.company.name)), hostJobs: hostJobsStatus(personal) });
+          return send(res, 200, { backups: listBackups(dirs.backups, now()), audit: auditStatus(auditFile(dataDir, f.studio.company.name)), hostJobs: hostJobsStatus(dataDir) });
         }
         if (p === '/api/report') {
           const id = url.searchParams.get('project') ?? '';
           if (id !== COMPANY_REPORT && !config().projects.some((x) => x.id === id)) return send(res, 404, { error: 'unknown project' });
-          return send(res, 200, readReport(personal, id));
+          return send(res, 200, readReport(dataDir, id));
         }
         if (p === '/api/accounts') {
           const cfg = config();
@@ -303,7 +323,7 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
           return send(res, 200, { ok: true });
         }
         if (p === '/api/config') {
-          const r = applyConfigEdit(diskIo(deps.configDir, { readFileSync: (f, e) => readFileSync(f, e), writeFileSync, readdirSync }), body.edit as ConfigEdit, deps.homeDir, vars);
+          const r = applyConfigEdit(diskIo(deps.configDir, { readFileSync: (f, e) => readFileSync(f, e), writeFileSync, readdirSync }), body.edit as ConfigEdit, deps.homeDir, vars());
           if (r.ok) note(r.describe.projects, { area: 'accounts', action: r.describe.action, details: r.describe.details, design: r.describe.design });
           return send(res, r.ok ? 200 : 422, r);
         }
@@ -334,32 +354,50 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
           try { if (body.remove) { auth.remove(String(body.remove)); return send(res, 200, { ok: true }); } return send(res, 200, { ok: true, user: auth.add(String(body.name ?? ''), String(body.password ?? ''), body.role === 'owner' ? 'owner' : 'viewer') }); }
           catch (e) { return send(res, 422, { error: e instanceof Error ? e.message : String(e) }); }
         }
-        if (p === '/api/projects/create') {
-          const spec = body as unknown as import('./newProject.js').NewProjectSpec;
-          let made;
-          try { made = createProjectFiles({ ...spec, mcp: Array.isArray(spec.mcp) ? spec.mcp : [] }, { configDir: deps.configDir, projectsRoot: vars.PROJECTS, deniedPaths: config().studio.readOnlyReferences, collapse: (p) => collapseVars(p, vars) }); }
-          catch (e) { return send(res, 422, { error: e instanceof Error ? e.message : String(e) }); }
+        if (p === '/api/projects/inspect') {
+          // Read-only look at a folder before attaching it. POST (not GET) so it carries the token like every other call that touches the disk.
+          return send(res, 200, inspectRepo(String(body.repo ?? ''), body.access === 'read-only' ? 'read-only' : 'write', projectCtx()));
+        }
+        if (p === '/api/projects/create' || p === '/api/projects/attach') {
+          const attaching = p === '/api/projects/attach';
+          let made; let id: string; let what: string;
+          try {
+            if (attaching) {
+              const spec = body as unknown as AttachProjectSpec;
+              made = attachProject({ ...spec, mcp: Array.isArray(spec.mcp) ? spec.mcp : [] }, projectCtx());
+              id = spec.id; what = `project ${spec.id} attached (${made.repo}, ${spec.access ?? 'write'})`;
+            } else {
+              const spec = body as unknown as NewProjectSpec;
+              made = createProjectFiles({ ...spec, mcp: Array.isArray(spec.mcp) ? spec.mcp : [] }, projectCtx());
+              id = spec.id; what = `project ${spec.id} created (${spec.engine}${spec.engineVersion ? ' ' + spec.engineVersion : ''})`;
+            }
+          } catch (e) { return send(res, 422, { error: e instanceof Error ? e.message : String(e) }); }
           const steps = [...made.lines];
           try {
             const cfg2 = loadConfig(deps.configDir, (d) => readdirSync(d), deps.homeDir);
-            const proj = cfg2.projects.find((x) => x.id === spec.id)!;
-            steps.push(...(await setupProject(deps.api, cfg2.studio, proj, studioPaths(personal, vars.PROJECTS))));
-            steps.push(await deps.applyToAgents(spec.id));
-          } catch (e) { steps.push('Paperclip step did not finish: ' + (e instanceof Error ? e.message : String(e)) + ' (the project files exist; press Apply on the project page to retry)'); }
-          note([spec.id], { area: 'project', action: `project ${spec.id} created (${spec.engine}${spec.engineVersion ? ' ' + spec.engineVersion : ''})`, details: steps, design: { status: 'n/a', note: 'new project' } });
-          return send(res, 200, { ok: true, id: spec.id, steps });
+            const proj = cfg2.projects.find((x) => x.id === id)!;
+            if (proj.access === 'read-only') steps.push('read-only project: no Paperclip project and no agents (watched from the console only)');
+            else {
+              steps.push(...(await setupProject(deps.api, cfg2.studio, proj, vars())));
+              steps.push(await deps.applyToAgents(id));
+            }
+          } catch (e) { steps.push('Paperclip step did not finish: ' + (e instanceof Error ? e.message : String(e)) + ' (the project file exists; press Apply on the project page to retry)'); }
+          note([id], { area: 'project', action: what, details: steps, design: { status: 'n/a', note: 'new project' } });
+          return send(res, 200, { ok: true, id, steps });
         }
         if (p === '/api/tasks') {
           const f = await fctx(); const project = f.projects.find((x) => x.id === body.project);
           if (!project) return send(res, 422, { error: 'unknown project' });
-          const r = await createIntakeIssue(deps.api, f.studio, f.rules, project, { department: String(body.department ?? ''), title: String(body.title ?? ''), description: typeof body.description === 'string' ? body.description : '', labels: Array.isArray(body.labels) ? body.labels.map(String) : [], priority: body.priority as 'low' | 'medium' | 'high' | 'critical' | undefined }, { report: { personal, actor: ACTOR } });
-          return send(res, 200, r);
+          try {
+            const r = await createIntakeIssue(deps.api, f.studio, f.rules, project, { department: String(body.department ?? ''), title: String(body.title ?? ''), description: typeof body.description === 'string' ? body.description : '', labels: Array.isArray(body.labels) ? body.labels.map(String) : [], priority: body.priority as 'low' | 'medium' | 'high' | 'critical' | undefined }, { report: { dataDir, actor: ACTOR } });
+            return send(res, 200, r);
+          } catch (e) { return refused(res, e); }
         }
         let t = /^\/api\/tasks\/([A-Za-z0-9-]{3,40})\/gate$/.exec(p);
         if (t) {
           const f = await fctx(); const project = f.projects.find((x) => x.id === body.project);
           if (!project) return send(res, 422, { error: 'unknown project' });
-          return send(res, 200, await runGate(deps.api, f.rules, project, t[1]!, { apply: body.apply === true, report: { personal, actor: ACTOR } }));
+          return send(res, 200, await runGate(deps.api, f.rules, project, t[1]!, { apply: body.apply === true, report: { dataDir, actor: ACTOR } }));
         }
         t = /^\/api\/agents\/([0-9a-f-]{36})\/(pause|resume|wakeup)$/.exec(p);
         if (t) {
@@ -373,8 +411,8 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
           const f = await fctx(); const project = f.projects.find((x) => x.id === t![1]);
           if (!project) return send(res, 422, { error: 'unknown project' });
           let lines: string[];
-          if (t[2] === 'setup') lines = await setupProject(deps.api, f.studio, project, studioPaths(personal, vars.PROJECTS));
-          else if (t[2] === 'seed') lines = [await deps.applyToAgents(project.id)];
+          if (t[2] === 'setup') { try { lines = await setupProject(deps.api, f.studio, project, f.vars); } catch (e) { return refused(res, e); } }
+          else if (t[2] === 'seed') { try { lines = [await deps.applyToAgents(project.id)]; } catch (e) { return refused(res, e); } }
           else { const r = await seedProjectRoutines(deps.api, f.studio, config().routines, project, { enable: body.enable === true }); lines = [`routines: created ${r.created.length}, updated ${r.updated.length}, unchanged ${r.unchanged.length}, skipped ${r.skipped.length}${body.enable === true ? ' (new ones active)' : ' (new ones paused)'}`]; }
           note([project.id], { area: 'project', action: `project ${t[2]}`, details: lines, design: { status: 'n/a', note: '' } });
           return send(res, 200, { ok: true, lines });
@@ -389,12 +427,12 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
         if (p === '/api/ops/backup') {
           const pass = typeof body.passphrase === 'string' ? body.passphrase : '';
           if (pass.length < 12) return send(res, 422, { error: 'passphrase must be at least 12 characters' });
-          const r = runBackup(instanceDir, path.join(personal, 'backups'), pass);
+          const r = runBackup(instanceDir, dirs.backups, pass);
           note([], { area: 'ops', action: `encrypted backup created (${r.files.map((x) => x.name).join(', ')})`, details: [r.dir, `pruned ${r.pruned} old bundle(s)`], design: { status: 'n/a', note: '' } });
           return send(res, 200, { ok: true, dir: r.dir, files: r.files, pruned: r.pruned });
         }
         if (p === '/api/ops/audit-export') {
-          const f = await fctx(); const r = await exportAudit(deps.api, f.studio.company.name, auditFile(personal, f.studio.company.name));
+          const f = await fctx(); const r = await exportAudit(deps.api, f.studio.company.name, auditFile(dataDir, f.studio.company.name));
           note([], { area: 'ops', action: `audit log exported: +${r.added} entries (total ${r.total})`, design: { status: 'n/a', note: '' } });
           return send(res, 200, { ok: true, ...r });
         }

@@ -16,7 +16,8 @@ export interface ChangeEntry {
 }
 
 export const COMPANY_REPORT = '_company';
-export const reportPath = (personal: string, project: string) => path.join(personal, 'reports', project, 'CHANGES.md');
+/** `dataDir` is the studio's data folder (${DATA}): reports live in ${DATA}\reports\<project>\CHANGES.md. */
+export const reportPath = (dataDir: string, project: string) => path.join(dataDir, 'reports', project, 'CHANGES.md');
 
 const pad = (n: number) => String(n).padStart(2, '0');
 const stamp = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -30,17 +31,22 @@ export function renderEntry(e: ChangeEntry): string {
   return lines.join('\n') + '\n';
 }
 
-/** Append an entry to the project's report file (created with a header when new). Returns the file path. */
-export function recordChange(personal: string, project: string | null, e: ChangeEntry): string {
-  const file = reportPath(personal, project ?? COMPANY_REPORT);
+/**
+ * Append an entry to the project's report file (created with a header when new). Returns the file path.
+ * An entry identical to the last one (same minute, same text: a double click or a retried request) is not written twice.
+ */
+export function recordChange(dataDir: string, project: string | null, e: ChangeEntry): string {
+  const file = reportPath(dataDir, project ?? COMPANY_REPORT);
   mkdirSync(path.dirname(file), { recursive: true });
   if (!existsSync(file)) writeFileSync(file, `# Change report - ${project ?? 'company-wide'}\n\nEvery action and configuration change, newest at the bottom, written by AI Studio.\n"Versus design" compares with the approved configuration and design documents.\n\n`);
-  appendFileSync(file, renderEntry(e) + '\n');
+  const entry = renderEntry(e) + '\n';
+  if (readFileSync(file, 'utf8').endsWith(entry)) return file;
+  appendFileSync(file, entry);
   return file;
 }
 
-export function readReport(personal: string, project: string, maxChars = 200_000): { path: string; text: string; truncated: boolean } {
-  const file = reportPath(personal, project);
+export function readReport(dataDir: string, project: string, maxChars = 200_000): { path: string; text: string; truncated: boolean } {
+  const file = reportPath(dataDir, project);
   if (!existsSync(file)) return { path: file, text: '', truncated: false };
   const t = readFileSync(file, 'utf8');
   return { path: file, text: t.length > maxChars ? t.slice(t.length - maxChars) : t, truncated: t.length > maxChars };
