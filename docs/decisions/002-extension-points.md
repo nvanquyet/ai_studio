@@ -4,6 +4,8 @@ Status: ACCEPTED as design input. Source: read-only study of `vendor/paperclip` 
 (by a research subagent, paths cited below). **Nothing here was run yet**: items marked
 `[verify]` become spikes P0.6-P0.8 before the dependent phase starts.
 
+> Note (2026-12-15 cleanup): the `scripts/spike-*.mjs` files cited below were removed; they stay in git history (commit `6dae461`).
+
 ## Verdicts
 
 | # | Feature | Verdict | Use |

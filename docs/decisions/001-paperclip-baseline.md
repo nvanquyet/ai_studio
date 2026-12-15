@@ -4,6 +4,10 @@ Status: G0 PASSED for the platform on native Windows (runs; claude_local + proce
 Still open: API-key mode, codex/gemini/hermes (need installs/logins from the user), plugin local-path install (P0.8).
 Date: 2026-12-14
 
+> Note (2026-12-15 cleanup): the spike scripts (`scripts/spike-*.mjs`), the `projects/sandbox*` folders and `config/projects/sandbox.yaml`
+> were removed; they stay in git history (commit `6dae461`). Extensions ended up as our own console (ADR 004), not under `ai-studio/plugins`.
+> `scripts/cleanup-spike.mjs` is kept to archive the `SPIKE-sandbox` company in Paperclip.
+
 ## Decision
 Use Paperclip (MIT) as the control plane. Pin to release **v2026.1207.0**
 (git tag in `vendor/paperclip`, commit `89c6e38ad`, npm `paperclipai@2026.1207.0`).

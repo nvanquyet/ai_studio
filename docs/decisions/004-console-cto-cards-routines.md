@@ -21,4 +21,4 @@ Status: accepted (2026-12-14).
 | `scripts/host-jobs.ps1 -Install` | parsed, not installed (changes Task Scheduler) |
 
 ## Known gaps
-Notifications (toast/email), Chief of Staff comments on cards, per-account concurrency caps, 3D with real depth sorting of edges (edges are drawn before nodes), no auth on the console beyond loopback + token (fine locally, must sit behind a login on a server).
+Notifications (toast/email), Chief of Staff comments on cards, per-account concurrency caps, 3D with real depth sorting of edges (edges are drawn before nodes). (Console sign-in with owner/viewer users was added later, see CONSOLE.md; it still binds to loopback only.)

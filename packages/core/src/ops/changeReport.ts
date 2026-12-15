@@ -30,12 +30,17 @@ export function renderEntry(e: ChangeEntry): string {
   return lines.join('\n') + '\n';
 }
 
-/** Append an entry to the project's report file (created with a header when new). Returns the file path. */
+/**
+ * Append an entry to the project's report file (created with a header when new). Returns the file path.
+ * An entry identical to the last one (same minute, same text: a double click or a retried request) is not written twice.
+ */
 export function recordChange(personal: string, project: string | null, e: ChangeEntry): string {
   const file = reportPath(personal, project ?? COMPANY_REPORT);
   mkdirSync(path.dirname(file), { recursive: true });
   if (!existsSync(file)) writeFileSync(file, `# Change report - ${project ?? 'company-wide'}\n\nEvery action and configuration change, newest at the bottom, written by AI Studio.\n"Versus design" compares with the approved configuration and design documents.\n\n`);
-  appendFileSync(file, renderEntry(e) + '\n');
+  const entry = renderEntry(e) + '\n';
+  if (readFileSync(file, 'utf8').endsWith(entry)) return file;
+  appendFileSync(file, entry);
   return file;
 }
 
