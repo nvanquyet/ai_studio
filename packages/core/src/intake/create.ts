@@ -19,7 +19,7 @@ interface RawAgent { id: string; name: string; status?: string; metadata?: { stu
  * provider when possible, adds the CTO approval stage when labels/budget make the task L2, and creates the issue with a unique title.
  * dryRun returns the plan without creating anything. Throws Error with a readable message when the request cannot be placed.
  */
-export async function createIntakeIssue(api: PaperclipApi, studio: StudioConfig, rules: ApprovalRules, project: ProjectConfig, req: NewTask, opts: { dryRun?: boolean; company?: string; report?: { personal: string; actor: string } } = {}): Promise<TaskCreated> {
+export async function createIntakeIssue(api: PaperclipApi, studio: StudioConfig, rules: ApprovalRules, project: ProjectConfig, req: NewTask, opts: { dryRun?: boolean; company?: string; report?: { dataDir: string; actor: string } } = {}): Promise<TaskCreated> {
   if (!studio.departments.some((d) => d.id === req.department)) throw new Error(`unknown department "${req.department}"`);
   if (!req.title.trim()) throw new Error('title is required');
   if (project.access === 'read-only') throw new Error(`project "${project.id}" is read-only: no tasks can be created for it`);
@@ -45,6 +45,6 @@ export async function createIntakeIssue(api: PaperclipApi, studio: StudioConfig,
   const { labels, ...body } = result.payload;
   const labelIds = await ensureLabels(api, company.id, labels ?? []);
   const issue = await api.request<{ id: string; identifier?: string }>('POST', `/companies/${company.id}/issues`, { ...body, ...(labelIds.length ? { labelIds } : {}) });
-  if (opts.report) recordChange(opts.report.personal, project.id, { at: new Date(), area: 'task', actor: opts.report.actor, action: `new task ${issue.identifier ?? issue.id}: ${req.title}`, details: [`level ${out.level}${out.reasons.length ? ' (' + out.reasons.join('; ') + ')' : ''}`, `assignee: ${out.assignee}; reviewer: ${out.reviewer ?? 'none'}`, ...(req.labels?.length ? [`labels: ${req.labels.join(', ')}`] : [])], design: out.level === 'L2' ? { status: 'deviates', note: 'touches design areas: the CTO will get one approval card at merge' } : { status: 'matches', note: 'within the approved design' } });
+  if (opts.report) recordChange(opts.report.dataDir, project.id, { at: new Date(), area: 'task', actor: opts.report.actor, action: `new task ${issue.identifier ?? issue.id}: ${req.title}`, details: [`level ${out.level}${out.reasons.length ? ' (' + out.reasons.join('; ') + ')' : ''}`, `assignee: ${out.assignee}; reviewer: ${out.reviewer ?? 'none'}`, ...(req.labels?.length ? [`labels: ${req.labels.join(', ')}`] : [])], design: out.level === 'L2' ? { status: 'deviates', note: 'touches design areas: the CTO will get one approval card at merge' } : { status: 'matches', note: 'within the approved design' } });
   return { ...out, created: true, id: issue.id, identifier: issue.identifier };
 }

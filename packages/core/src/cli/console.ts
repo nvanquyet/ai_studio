@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loginState, type LoginState } from '../accountsStatus.js';
 import { pathVarsFor } from '../paths.js';
+import { studioDataFor } from '../ops/studioData.js';
 import { projectGuard } from '../pathGuard.js';
 import { loadConfig } from '../loader.js';
 import { PaperclipClient } from '../paperclip/client.js';
@@ -20,13 +21,15 @@ const val = (n: string) => { const i = args.indexOf(`--${n}`); return i >= 0 ? a
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const aiStudio = path.resolve(here, '../../../..');
-const personal = path.resolve(aiStudio, '..');
 const configDir = path.join(aiStudio, 'config');
 const homeDir = os.homedir();
 const api = new PaperclipClient(val('base'));
+// One-time move of the old sibling folders (Personal\reports, \audit, \backups, \.secrets) into ${DATA}.
+const studioData = studioDataFor(configDir);
+for (const l of studioData.migrated) console.log('data: ' + l);
 
 const handle = await startConsole({
-  api, configDir, homeDir, ...(flag('no-auth') ? {} : { dataDir: path.join(aiStudio, 'data') }), paperclipOrigin: (val('base') ?? 'http://127.0.0.1:3100/api').replace(/\/api\/?$/, ''),
+  api, configDir, homeDir, ...(flag('no-auth') ? {} : { dataDir: studioData.vars.DATA }), paperclipOrigin: (val('base') ?? 'http://127.0.0.1:3100/api').replace(/\/api\/?$/, ''),
   loginStates: async (secretNames) => {
     const { accounts } = loadConfig(configDir, (d) => readdirSync(d), homeDir);
     const out: Record<string, LoginState> = {};

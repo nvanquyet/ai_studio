@@ -36,3 +36,4 @@ export * from './ops/jobs.js';
 export * from './seed/projectSetup.js';
 export * from './console/features.js';
 export * from './ops/changeReport.js';
+export * from './ops/studioData.js';

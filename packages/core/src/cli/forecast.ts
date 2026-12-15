@@ -6,16 +6,17 @@ import { PaperclipClient, asList } from '../paperclip/client.js';
 import { buildVelocity, forecast, progressOf, SIZES, type DoneTask, type PlanTask, type Size } from '../forecast/forecast.js';
 import { renderGanttHtml, type GanttRow } from '../forecast/render.js';
 import { forecastFromIssues, type AgentDept, type IssueRow } from '../forecast/fromIssues.js';
+import { studioDataFor } from '../ops/studioData.js';
 
 // Usage: tsx src/cli/forecast.ts [--company "AI Game Studio"] [--demo]
 // Reads issues from Paperclip: size comes from a label "size-s|m|l" (default M), the department from the assigned agent, dependencies from blockedBy.
-// Writes Personal/reports/forecast.html (timeline) and prints a summary. --demo uses a built-in sample plan, handy to see the page.
+// Writes ai-studio/data/reports/forecast.html (timeline) and prints a summary. --demo uses a built-in sample plan, handy to see the page.
 const args = process.argv.slice(2);
 const flag = (n: string) => args.includes(`--${n}`);
 const val = (n: string) => { const i = args.indexOf(`--${n}`); return i >= 0 ? args[i + 1] : undefined; };
 const here = path.dirname(fileURLToPath(import.meta.url));
 const aiStudio = path.resolve(here, '../../../..');
-const personal = path.resolve(aiStudio, '..');
+const { dirs } = studioDataFor(path.join(aiStudio, 'config'));
 const { studio } = loadConfig(path.join(aiStudio, 'config'), (d) => readdirSync(d));
 const capacity = Object.fromEntries(studio.departments.map((d) => [d.id, d.maxConcurrent]));
 const now = new Date();
@@ -39,8 +40,8 @@ if (flag('demo')) {
   const view = forecastFromIssues(studio,
     asList<IssueRow>(await api.request('GET', `/companies/${company.id}/issues?limit=500`), 'issues'),
     asList<AgentDept>(await api.request('GET', `/companies/${company.id}/agents`), 'agents'));
-  mkdirSync(path.join(personal, 'reports'), { recursive: true });
-  const out = path.join(personal, 'reports', 'forecast.html');
+  mkdirSync(dirs.reports, { recursive: true });
+  const out = path.join(dirs.reports, 'forecast.html');
   writeFileSync(out, renderGanttHtml(view.forecast, view.rows, now, `Forecast: ${studio.company.name}`));
   console.log(`open ${view.open}, done ${view.done}, progress ${view.burn.percent}%, ETA +${view.forecast.totalHours.toFixed(1)}h, history-based estimates ${view.historyEstimates}`);
   console.log(`critical path: ${view.forecast.criticalPath.join(' -> ') || '(none)'}`);
@@ -54,8 +55,8 @@ const open = plan.filter((t) => !t.done).map(({ done: _d, ...t }) => ({ ...t, de
 const f = forecast(open, velocity, capacity);
 const burn = progressOf(plan, velocity);
 
-mkdirSync(path.join(personal, 'reports'), { recursive: true });
-const out = path.join(personal, 'reports', flag('demo') ? 'forecast-demo.html' : 'forecast.html');
+mkdirSync(dirs.reports, { recursive: true });
+const out = path.join(dirs.reports, flag('demo') ? 'forecast-demo.html' : 'forecast.html');
 writeFileSync(out, renderGanttHtml(f, rows, now, flag('demo') ? 'Forecast (sample plan)' : `Forecast: ${studio.company.name}`));
 const usedHistory = Object.values(velocity).flatMap((v) => SIZES.map((s) => v[s])).filter((v) => v.source === 'history').length;
 console.log(`open ${open.length}, done ${plan.length - open.length}, progress ${burn.percent}%, ETA +${f.totalHours.toFixed(1)}h, history-based estimates ${usedHistory}`);

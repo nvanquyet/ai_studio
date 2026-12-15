@@ -26,5 +26,7 @@ sub-folder (`Unity_Project_<Game>/`).
 ## Consequences
 - Existing config keeps working (all new fields have defaults; `demo` is unchanged).
 - The wizard's id rule now equals the schema's (it used to accept ids such as `2048-clone` that then broke config loading for every page).
-- Not done here: moving the studio's own runtime data (`../reports`, `../audit`, `../backups`) under `data/`; routines still write reports into the
-  game repo (`reports/...`), which an attached repo may not want.
+- Follow-up (same week): the studio's own runtime data (`../reports`, `../audit`, `../backups`, `../.secrets`) moved under `data/`
+  (`ops/studioData.ts`, automatic one-time move, never merging into a non-empty folder). The workspace now holds only `ai-studio`, `vendor`
+  and `projects`.
+- Still open: routines write their reports into the game repo (`reports/...`), which an attached repo may not want.

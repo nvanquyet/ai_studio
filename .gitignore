@@ -14,8 +14,8 @@ coverage/
 *.log
 .pnpm-store/
 
-# third-party sources and generated data live outside this repo
-# (vendor/ is a sibling folder, backups/ is a sibling folder)
+# third-party sources live outside this repo (vendor/ is a sibling folder)
 
-# per-account CLI sessions (logins) live here
+# everything the studio writes at run time lives here, never in git:
+# account sessions, users.json, roots.yaml, reports/, audit/, backups/, secrets/ (see packages/core/src/ops/studioData.ts)
 data/

@@ -19,6 +19,7 @@ Paperclip owns: company, agents, issues, approvals, routines, secrets, runs. We 
 | Intake | `intake/policy.ts`, `intake/concurrency.ts` | Issue levels, reviewer choice (other provider), execution policy, per-provider caps. |
 | Gate | `classifier.ts`, `gate/mergeGate.ts`, `gate/git.ts`, `gate/cto.ts`, `gate/ctoFlow.ts`, `gate/issueState.ts` | L0/L1/L2, merge verdict, digest-bound CTO card. |
 | Security | `security/secrets.ts`, `vault.ts`, `hashChain.ts`, `skills/scan.ts`, `ops/bundle.ts` | Secret scan, AES-GCM vault, audit chain, skill vetting, encrypted backup. |
+| Ops data | `ops/studioData.ts`, `ops/jobs.ts`, `ops/changeReport.ts` | Every runtime folder under `${DATA}` (reports, audit, backups, secrets) and the one-time move from the old sibling folders. |
 | Forecast | `forecast/*` | Velocity, ETA, Gantt HTML. |
 | Routines | `routines/routines.ts` | Which agent runs which scheduled routine, idempotent apply. |
 | Console | `console/*` | Snapshot/graph model, accounts view, config editor, new/attach project (`newProject.ts`), server, web UI. |

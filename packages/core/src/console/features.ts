@@ -17,11 +17,13 @@ import { auditFile, auditStatus, listBackups } from '../ops/jobs.js';
 import { toCard, type CtoCard, type RawApproval } from './model.js';
 import { checkProject, worktreeDirOf } from '../pathGuard.js';
 import type { PathVars } from '../paths.js';
+import { studioDirs } from '../ops/studioData.js';
 
 export interface FeatureCtx {
   api: PaperclipApi;
   studio: StudioConfig; rules: ApprovalRules; accounts: AccountsConfig; projects: readonly ProjectConfig[];
-  personal: string; aiStudio: string; instanceDir: string;
+  aiStudio: string; instanceDir: string;
+  /** Path variables; the studio's runtime data (reports, audit, backups) is under vars.DATA (see ops/studioData.ts). */
   vars: PathVars;
   companyId: string;
   now: Date;
@@ -195,8 +197,8 @@ export async function securityView(ctx: FeatureCtx) {
   const lock = existsSync(lockFile) ? (parse(readFileSync(lockFile, 'utf8')) as { skills?: { department: string; skill: string; source: string; scan: string; findings: number; license?: string }[] }).skills ?? [] : [];
   const byScan: Record<string, number> = {};
   for (const s of lock) byScan[s.scan] = (byScan[s.scan] ?? 0) + 1;
-  const audit = auditStatus(auditFile(ctx.personal, ctx.studio.company.name));
-  const backups = listBackups(path.join(ctx.personal, 'backups'), ctx.now);
+  const audit = auditStatus(auditFile(ctx.vars.DATA, ctx.studio.company.name));
+  const backups = listBackups(studioDirs(ctx.vars.DATA).backups, ctx.now);
   let health: { databaseBackup?: { status?: string; latestBackup?: { ageHours?: number } | null } } = {};
   try { health = await ctx.api.request('GET', '/health'); } catch { /* ignore */ }
   const keys = ['master.key', 'decision-signing.key'].map((n) => ({ name: n, present: existsSync(path.join(ctx.instanceDir, 'secrets', n)) }));
@@ -293,8 +295,8 @@ export async function projectsView(ctx: FeatureCtx) {
 }
 
 // ---------------------------------------------------------------- ops (host jobs)
-export function hostJobsStatus(personal: string): { passphraseStored: boolean; tasks: { name: string; installed: boolean; next: string | null }[] } {
-  const passphraseStored = existsSync(path.join(personal, '.secrets', 'backup-passphrase.dpapi'));
+export function hostJobsStatus(dataDir: string): { passphraseStored: boolean; tasks: { name: string; installed: boolean; next: string | null }[] } {
+  const passphraseStored = existsSync(path.join(studioDirs(dataDir).secrets, 'backup-passphrase.dpapi'));
   const ps = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "foreach($n in 'AIStudio-Backup','AIStudio-AuditExport'){ $t=Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue; if($t){ $i=Get-ScheduledTaskInfo -TaskName $n; \"$n|1|$($i.NextRunTime)\" } else { \"$n|0|\" } }"], { encoding: 'utf8', timeout: 20_000 });
   const rows = (ps.stdout ?? '').split(/\r?\n/).filter(Boolean).map((l) => l.split('|'));
   return { passphraseStored, tasks: ['AIStudio-Backup', 'AIStudio-AuditExport'].map((name) => { const r = rows.find((x) => x[0] === name); return { name, installed: r?.[1] === '1', next: r?.[2] || null }; }) };

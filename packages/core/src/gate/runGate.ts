@@ -42,7 +42,7 @@ export interface GateOptions {
   ctoApproved?: boolean;
   security?: 'none' | 'low' | 'medium' | 'high' | 'critical';
   /** where to write the project's change report, and who is acting. Omit to write no report. */
-  report?: { personal: string; actor: string };
+  report?: { dataDir: string; actor: string };
 }
 
 /**
@@ -93,9 +93,9 @@ export async function runGate(api: PaperclipApi, rules: ApprovalRules, project: 
   }
   if (opts.report && opts.apply) {
     const designFiles = paths.filter((p) => matchesAny(p, rules.l2.paths));
-    if (report.merged) recordChange(opts.report.personal, project.id, { at: new Date(), area: 'merge', actor: opts.report.actor, action: `${ident} merged into ${baseRef} (${report.merged.sha.slice(0, 10)})`, details: [`task: ${issue.title}`, `files: ${paths.join(', ') || '(none)'}`, `qa: ${qa}; cross-review: ${state.crossReview}; level ${decision.level}`, ...(card?.step === 'approved' ? [`CTO card ${card.approvalId} approved`] : [])],
+    if (report.merged) recordChange(opts.report.dataDir, project.id, { at: new Date(), area: 'merge', actor: opts.report.actor, action: `${ident} merged into ${baseRef} (${report.merged.sha.slice(0, 10)})`, details: [`task: ${issue.title}`, `files: ${paths.join(', ') || '(none)'}`, `qa: ${qa}; cross-review: ${state.crossReview}; level ${decision.level}`, ...(card?.step === 'approved' ? [`CTO card ${card.approvalId} approved`] : [])],
       design: designFiles.length ? { status: 'deviates', note: `changes design files (${designFiles.join(', ')}) with the CTO's approval` } : { status: 'matches', note: 'no design file touched' } });
-    else if (card?.step === 'requested') recordChange(opts.report.personal, project.id, { at: new Date(), area: 'gate', actor: opts.report.actor, action: `${ident}: CTO approval card created`, details: [`why: ${decision.reasons.join('; ')}`, `files: ${paths.join(', ')}`], design: { status: 'deviates', note: 'a design change waits for the CTO' } });
+    else if (card?.step === 'requested') recordChange(opts.report.dataDir, project.id, { at: new Date(), area: 'gate', actor: opts.report.actor, action: `${ident}: CTO approval card created`, details: [`why: ${decision.reasons.join('; ')}`, `files: ${paths.join(', ')}`], design: { status: 'deviates', note: 'a design change waits for the CTO' } });
   }
   return report;
 }

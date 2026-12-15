@@ -23,6 +23,9 @@ and a live console (graph in 2D / 2.5D / 3D) where you approve cards and manage 
 - `agents/` role prompts per department; `skills/` curated community skills (pinned in `skills/SKILLS-LOCK.yaml`)
 - `packages/core/` all logic: pure, unit-tested modules plus the CLIs and the console
 - `scripts/` setup, doctor, host jobs; `docs/` guides, ADRs, evidence screenshots, templates
+- `data/` (not in git) everything the studio writes at run time: account sessions, users, `roots.yaml`, `reports/` (change reports,
+  forecast), `audit/` (hash-chained log), `backups/` (encrypted), `secrets/` (DPAPI-protected backup passphrase). Older installs kept
+  reports/audit/backups/.secrets next to the studio; they are moved here automatically the first time the console or a CLI runs.
 
 Third-party sources are cloned to `../vendor/` (pinned, never edited).
 **The studio coordinates projects; it does not hold them.** A project repo can live anywhere under a declared root: `../projects/`

@@ -22,6 +22,7 @@ import { HOME_ENV, defaultSessionDir, isDefaultSession } from '../accounts.js';
 import { runGate } from '../gate/runGate.js';
 import { createIntakeIssue } from '../intake/create.js';
 import { setupProject } from '../seed/projectSetup.js';
+import { studioDataFor } from '../ops/studioData.js';
 import { seedProjectRoutines } from '../routines/routines.js';
 import { exportAudit, auditFile, auditStatus, listBackups, runBackup } from '../ops/jobs.js';
 import { COMPANY_REPORT, readReport, recordChange, type ChangeEntry } from '../ops/changeReport.js';
@@ -74,7 +75,8 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
     return { ...c, routines: loadRoutines(deps.configDir, c.studio) };
   };
 
-  const personal = path.resolve(deps.configDir, '..', '..');
+  // The studio's runtime data (reports, audit, backups, host-job secrets) lives under ${DATA}; older sibling folders are moved there once.
+  const { vars: { DATA: dataDir }, dirs } = studioDataFor(deps.configDir);
   const aiStudio = path.resolve(deps.configDir, '..');
   const instanceDir = process.env.PAPERCLIP_INSTANCE_DIR ?? path.join(deps.homeDir, '.paperclip', 'instances', 'default');
   const ACTOR = 'CTO (console)';
@@ -114,11 +116,11 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
 
   async function fctx(): Promise<FeatureCtx> {
     const c = config();
-    return { api: deps.api, studio: c.studio, rules: c.rules, accounts: c.accounts, projects: c.projects, personal, aiStudio, instanceDir, vars: vars(), companyId: await company(), now: now() };
+    return { api: deps.api, studio: c.studio, rules: c.rules, accounts: c.accounts, projects: c.projects, aiStudio, instanceDir, vars: vars(), companyId: await company(), now: now() };
   }
   /** Write an entry to each project's report (or the company report when none). Never throws: a report problem must not undo the action. */
   const note = (projects: readonly string[], e: Omit<ChangeEntry, 'at' | 'actor'> & { actor?: string }) => {
-    try { for (const p of projects.length ? projects : [COMPANY_REPORT]) recordChange(personal, p === COMPANY_REPORT ? null : p, { at: now(), actor: ACTOR, ...e }); } catch { /* keep going */ }
+    try { for (const p of projects.length ? projects : [COMPANY_REPORT]) recordChange(dataDir, p === COMPANY_REPORT ? null : p, { at: now(), actor: ACTOR, ...e }); } catch { /* keep going */ }
   };
   const projectOfIssue = async (issueId: string | null | undefined): Promise<string[]> => {
     if (!issueId) return [];
@@ -272,12 +274,12 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
         if (p === '/api/projects') return send(res, 200, await projectsView(await fctx()));
         if (p === '/api/ops') {
           const f = await fctx();
-          return send(res, 200, { backups: listBackups(path.join(personal, 'backups'), now()), audit: auditStatus(auditFile(personal, f.studio.company.name)), hostJobs: hostJobsStatus(personal) });
+          return send(res, 200, { backups: listBackups(dirs.backups, now()), audit: auditStatus(auditFile(dataDir, f.studio.company.name)), hostJobs: hostJobsStatus(dataDir) });
         }
         if (p === '/api/report') {
           const id = url.searchParams.get('project') ?? '';
           if (id !== COMPANY_REPORT && !config().projects.some((x) => x.id === id)) return send(res, 404, { error: 'unknown project' });
-          return send(res, 200, readReport(personal, id));
+          return send(res, 200, readReport(dataDir, id));
         }
         if (p === '/api/accounts') {
           const cfg = config();
@@ -374,14 +376,14 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
         if (p === '/api/tasks') {
           const f = await fctx(); const project = f.projects.find((x) => x.id === body.project);
           if (!project) return send(res, 422, { error: 'unknown project' });
-          const r = await createIntakeIssue(deps.api, f.studio, f.rules, project, { department: String(body.department ?? ''), title: String(body.title ?? ''), description: typeof body.description === 'string' ? body.description : '', labels: Array.isArray(body.labels) ? body.labels.map(String) : [], priority: body.priority as 'low' | 'medium' | 'high' | 'critical' | undefined }, { report: { personal, actor: ACTOR } });
+          const r = await createIntakeIssue(deps.api, f.studio, f.rules, project, { department: String(body.department ?? ''), title: String(body.title ?? ''), description: typeof body.description === 'string' ? body.description : '', labels: Array.isArray(body.labels) ? body.labels.map(String) : [], priority: body.priority as 'low' | 'medium' | 'high' | 'critical' | undefined }, { report: { dataDir, actor: ACTOR } });
           return send(res, 200, r);
         }
         let t = /^\/api\/tasks\/([A-Za-z0-9-]{3,40})\/gate$/.exec(p);
         if (t) {
           const f = await fctx(); const project = f.projects.find((x) => x.id === body.project);
           if (!project) return send(res, 422, { error: 'unknown project' });
-          return send(res, 200, await runGate(deps.api, f.rules, project, t[1]!, { apply: body.apply === true, report: { personal, actor: ACTOR } }));
+          return send(res, 200, await runGate(deps.api, f.rules, project, t[1]!, { apply: body.apply === true, report: { dataDir, actor: ACTOR } }));
         }
         t = /^\/api\/agents\/([0-9a-f-]{36})\/(pause|resume|wakeup)$/.exec(p);
         if (t) {
@@ -411,12 +413,12 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
         if (p === '/api/ops/backup') {
           const pass = typeof body.passphrase === 'string' ? body.passphrase : '';
           if (pass.length < 12) return send(res, 422, { error: 'passphrase must be at least 12 characters' });
-          const r = runBackup(instanceDir, path.join(personal, 'backups'), pass);
+          const r = runBackup(instanceDir, dirs.backups, pass);
           note([], { area: 'ops', action: `encrypted backup created (${r.files.map((x) => x.name).join(', ')})`, details: [r.dir, `pruned ${r.pruned} old bundle(s)`], design: { status: 'n/a', note: '' } });
           return send(res, 200, { ok: true, dir: r.dir, files: r.files, pruned: r.pruned });
         }
         if (p === '/api/ops/audit-export') {
-          const f = await fctx(); const r = await exportAudit(deps.api, f.studio.company.name, auditFile(personal, f.studio.company.name));
+          const f = await fctx(); const r = await exportAudit(deps.api, f.studio.company.name, auditFile(dataDir, f.studio.company.name));
           note([], { area: 'ops', action: `audit log exported: +${r.added} entries (total ${r.total})`, design: { status: 'n/a', note: '' } });
           return send(res, 200, { ok: true, ...r });
         }
