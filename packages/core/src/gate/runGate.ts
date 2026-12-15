@@ -54,9 +54,10 @@ export async function runGate(api: PaperclipApi, rules: ApprovalRules, project: 
   const issue = await api.request<GateIssue>('GET', `/issues/${issueRef}`);
   const ident = issue.identifier ?? issue.id;
   const base: GateReport = { issue: { id: issue.id, identifier: ident, title: issue.title, status: issue.status }, workspace: null, paths: [], qa: 'not_run', qaTail: '', state: null, decision: null, card: null, cardNote: '', secrets: [], merged: null, stopped: null };
+  if (project.access === 'read-only') return { ...base, stopped: `project "${project.id}" is read-only: nothing is ever merged into it` };
   const ws = issue.currentExecutionWorkspace;
   if (!ws) return { ...base, stopped: 'issue has no execution workspace (no worktree to merge)' };
-  const baseRef = ws.baseRef ?? 'main';
+  const baseRef = ws.baseRef ?? project.baseBranch;
   const state = issueGateState(issue);
   if (!state.finished) return { ...base, workspace: { cwd: ws.cwd, branch: ws.branchName, base: baseRef }, state, stopped: `not finished: issue status "${issue.status}"` };
 

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loginState, type LoginState } from '../accountsStatus.js';
 import { pathVarsFor } from '../paths.js';
+import { projectGuard } from '../pathGuard.js';
 import { loadConfig } from '../loader.js';
 import { PaperclipClient } from '../paperclip/client.js';
 import { seedCompany } from '../seed/apply.js';
@@ -35,7 +36,7 @@ const handle = await startConsole({
   applyToAgents: async (projectId) => {
     const { studio, accounts, projects } = loadConfig(configDir, (d) => readdirSync(d), homeDir);
     const project = projects.find((p) => p.id === projectId)!;
-    const guard = { allowedRoots: [pathVarsFor(configDir).PROJECTS], deniedPaths: studio.readOnlyReferences };
+    const guard = projectGuard(studio, pathVarsFor(configDir));
     const rep = await seedCompany(api, studio, accounts, project, guard, {});
     if (rep.plan.problems.length) throw new Error(rep.plan.problems.join('; '));
     return `Applied to ${project.id}: ${rep.updated.length} agent(s) updated, ${rep.created.length} created, ${rep.skippedExisting.length} unchanged.`;

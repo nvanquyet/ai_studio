@@ -2,10 +2,25 @@
 #   pnpm validate-config
 #   pnpm seed -- --project <id>          (tao bo agent rieng cho du an)
 #   pnpm setup-project -- --project <id> (tao project + git worktree)
+#
+# Repo co the nam O BAT CU DAU tren may (studio chi dieu phoi, khong chua du an):
+#   ${PROJECTS}\game-x           du an moi do studio tao (managed)
+#   ${ROOT:workspace}\HoleFit    game co san canh studio (attached). "workspace" khai bao trong data\roots.yaml (rieng tung may, khong vao git):
+#                                  roots:
+#                                    workspace: D:\path\to\WorkSpace
+# Cach de nhat: console > New project > "Attach an existing folder" (tu nhan engine, nhanh, root).
 version: 1
 id: game-x
 name: Game X
 repo: ${PROJECTS}\game-x
+# managed: studio tao repo (duoc git init/scaffold). attached: repo co san, studio KHONG BAO GIO ghi vao hay git init.
+mode: managed
+# write: co agent lam viec. read-only: chi xem tren console (khong agent, khong task, khong merge); dung cho game tham khao.
+access: write
+# Nhanh task tach ra va merge vao (repo co san thuong la master/develop).
+baseBranch: main
+# Noi chua worktree cua tung task (ngoai repo). Mac dinh ${PROJECTS}\_worktrees\<id>.
+# worktreeDir: ${PROJECTS}\_worktrees\game-x
 engine: unity
 profile: standard
 build: {}

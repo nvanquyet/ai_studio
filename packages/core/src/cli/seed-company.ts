@@ -2,11 +2,12 @@ import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pathVarsFor } from '../paths.js';
+import { projectGuard } from '../pathGuard.js';
 import { loadConfig } from '../loader.js';
 import { PaperclipClient } from '../paperclip/client.js';
 import { seedCompany } from '../seed/apply.js';
 
-// Usage: tsx src/cli/seed-company.ts --project sandbox [--dry-run] [--base http://127.0.0.1:3100/api]
+// Usage: tsx src/cli/seed-company.ts --project demo [--dry-run] [--base http://127.0.0.1:3100/api]
 const args = process.argv.slice(2);
 const flag = (n: string) => args.includes(`--${n}`);
 const val = (n: string) => { const i = args.indexOf(`--${n}`); return i >= 0 ? args[i + 1] : undefined; };
@@ -23,11 +24,8 @@ if (!project) {
   process.exit(2);
 }
 
-// Agents may only work below Personal\projects; the read-only reference project is denied outright.
-const guard = {
-  allowedRoots: [pathVarsFor(path.join(aiStudio, 'config')).PROJECTS],
-  deniedPaths: studio.readOnlyReferences,
-};
+// Agents may only work below ${PROJECTS} or a declared workspace root, never in a read-only reference nor in/above the studio itself.
+const guard = projectGuard(studio, pathVarsFor(path.join(aiStudio, 'config')));
 
 const report = await seedCompany(new PaperclipClient(val('base')), studio, accounts, project, guard, {
   dryRun: flag('dry-run'),

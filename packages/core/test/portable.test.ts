@@ -27,3 +27,18 @@ describe('portability: no machine-specific absolute path in config or code', () 
     expect(collapseVars(path.join(moved.DATA, 'accounts', 'x'), moved)).toBe('${DATA}' + path.sep + 'accounts' + path.sep + 'x');
   });
 });
+
+describe('workspace roots: projects can live outside the studio folder', () => {
+  const ws = path.resolve('/machine/WorkSpace');
+  const v = pathVarsFor(path.join(ws, 'Personal', 'ai-studio', 'config'), {}, { workspace: ws, art: path.join(ws, '3D_Models') });
+  it('${ROOT:name} expands from roots.yaml, and an unknown root is a clear error', () => {
+    expect(expandVars({ repo: '${ROOT:workspace}\\002_Gem_Dig' }, v).repo).toBe(path.join(ws, '002_Gem_Dig'));
+    expect(() => expandVars({ repo: '${ROOT:nope}\\x' }, v)).toThrow(/unknown workspace root.*roots\.yaml/);
+  });
+  it('collapse picks the deepest root, so the studio\'s own folders keep their variables', () => {
+    expect(collapseVars(path.join(ws, 'HoleFit'), v)).toBe('${ROOT:workspace}' + path.sep + 'HoleFit');
+    expect(collapseVars(path.join(ws, '3D_Models', 'car'), v)).toBe('${ROOT:art}' + path.sep + 'car');
+    expect(collapseVars(path.join(ws, 'Personal', 'projects', 'demo'), v)).toBe('${PROJECTS}' + path.sep + 'demo');
+    expect(collapseVars(path.join(ws, 'Personal', 'ai-studio', 'data', 'accounts'), v)).toBe('${DATA}' + path.sep + 'accounts');
+  });
+});

@@ -22,6 +22,7 @@ interface RawAgent { id: string; name: string; status?: string; metadata?: { stu
 export async function createIntakeIssue(api: PaperclipApi, studio: StudioConfig, rules: ApprovalRules, project: ProjectConfig, req: NewTask, opts: { dryRun?: boolean; company?: string; report?: { personal: string; actor: string } } = {}): Promise<TaskCreated> {
   if (!studio.departments.some((d) => d.id === req.department)) throw new Error(`unknown department "${req.department}"`);
   if (!req.title.trim()) throw new Error('title is required');
+  if (project.access === 'read-only') throw new Error(`project "${project.id}" is read-only: no tasks can be created for it`);
   const company = asList<{ id: string; name: string }>(await api.request('GET', '/companies'), 'companies').find((c) => c.name === (opts.company ?? studio.company.name));
   if (!company) throw new Error(`company "${opts.company ?? studio.company.name}" not found`);
   const raw = asList<RawAgent>(await api.request('GET', `/companies/${company.id}/agents`), 'agents');
