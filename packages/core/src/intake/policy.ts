@@ -1,5 +1,5 @@
 import { classifyChange, type ApprovalRules } from '../classifier.js';
-import type { DepartmentConfig, ProjectConfig, StudioConfig } from '../config.js';
+import { providerOf, type DepartmentConfig, type ProjectConfig, type StudioConfig } from '../config.js';
 
 /** User id of the human CTO in Paperclip local trusted mode. */
 export const CTO_USER_ID = 'local-board';
@@ -14,7 +14,6 @@ export interface AgentRef {
   isLead: boolean;
 }
 
-const providerOf = (studio: StudioConfig, dept: DepartmentConfig): string | null => studio.adapterProvider[dept.adapter] ?? null;
 
 /**
  * Choose who reviews a task done by `workerDepartment`.

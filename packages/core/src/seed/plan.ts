@@ -1,5 +1,5 @@
 import { accountEnv, resolveAccount, type AccountsConfig } from '../accounts.js';
-import { departmentsForProfile, type AdapterType, type DepartmentConfig, type ProjectConfig, type StudioConfig } from '../config.js';
+import { departmentsForProfile, providerOf, type AdapterType, type DepartmentConfig, type ProjectConfig, type StudioConfig } from '../config.js';
 import { checkWorkingDir, type PathGuardOptions } from '../pathGuard.js';
 
 /** Paperclip's fixed agent role enum (packages/shared constants AGENT_ROLES). */
@@ -129,6 +129,14 @@ export function planSeed(studio: StudioConfig, accounts: AccountsConfig, project
         maxTurnsPerRun: 60,
       };
       if (d.model) adapterConfig.model = d.model;
+      // The process adapter has no model switch: the command picks it up from AGY_MODEL (see scripts/agy-review.mjs).
+      if (d.adapter === 'process' && d.process) {
+        adapterConfig.command = d.process.command;
+        adapterConfig.args = d.process.args;
+        delete adapterConfig.model;
+        delete adapterConfig.maxTurnsPerRun;
+        if (d.model) env = { ...env, AGY_MODEL: d.model };
+      }
       // Claude agents run through the official `claude` CLI installed on this machine. The default ACP lane bundles an older Claude Code that refuses newer models (claude-sonnet-5-5 needs >= 2.1.284).
       if (d.adapter === 'claude_local') adapterConfig.engine = 'cli';
       if (Object.keys(env).length > 0) adapterConfig.env = env;
@@ -153,7 +161,7 @@ export function planSeed(studio: StudioConfig, accounts: AccountsConfig, project
           budgetMonthlyCents: Math.round(d.budgetMonthlyUsd * 100 / d.roles.length),
           metadata: {
             studio: {
-              department: d.id, role: r.id, project: project.id, provider: studio.adapterProvider[d.adapter] ?? null, reviewers: d.reviewers,
+              department: d.id, role: r.id, project: project.id, provider: providerOf(studio, d), reviewers: d.reviewers,
               account: { id: resolved!.id, kind: resolved!.account.kind, label: resolved!.account.label, source: resolved!.source },
             },
           },
@@ -165,7 +173,7 @@ export function planSeed(studio: StudioConfig, accounts: AccountsConfig, project
 
   // A department with a subscription adapter whose provider is rate limited is only a warning: the cap lives in studio.yaml.
   for (const d of depts) {
-    if (!studio.adapterProvider[d.adapter]) warnings.push(`department ${d.id}: adapter ${d.adapter} has no provider mapping (no concurrency cap)`);
+    if (!providerOf(studio, d)) warnings.push(`department ${d.id}: adapter ${d.adapter} has no provider mapping (no concurrency cap)`);
   }
   return { company: { name: studio.company.name, description: studio.company.mission }, agents, problems, warnings };
 }

@@ -24,11 +24,17 @@ accounts:
     label: "Codex / ChatGPT account (sign in once, saved in this tool)"
     home: ${DATA}\accounts\codex-main
 
-  # Not signed in yet: press "Log in" on the card.
+  # The Antigravity CLI keeps its own login on this PC; there is nothing to sign in to here. Check it with: agy usage
+  antigravity-main:
+    provider: antigravity
+    kind: none
+    label: "Antigravity login of this PC (agy), independent reviewer"
+
+  # Gemini CLI cannot sign in with a personal Google account any more (Google: "migrate to Antigravity"). Needs a Gemini API key to be usable.
   gemini-main:
     provider: google
     kind: subscription
-    label: "Gemini account (not signed in yet)"
+    label: "Gemini CLI (personal Google sign-in no longer works: use an API key)"
     home: ${DATA}\accounts\gemini-main
   hermes-main:
     provider: nous

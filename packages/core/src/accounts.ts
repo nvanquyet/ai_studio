@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
-import type { AdapterType, DepartmentConfig, ProjectConfig, StudioConfig } from './config.js';
+import { providerOf, type AdapterType, type DepartmentConfig, type ProjectConfig, type StudioConfig } from './config.js';
 
 /**
  * Accounts: who an agent logs in as. There are exactly two modes:
@@ -87,7 +87,6 @@ export function isDefaultSession(account: Account, homeDir: string = os.homedir(
 export type AccountSource = 'department' | 'provider' | 'provider-model' | 'default';
 export interface ResolvedAccount { id: string; account: Account; source: AccountSource; override: string | null }
 
-const providerOf = (studio: StudioConfig, d: DepartmentConfig): string | null => studio.adapterProvider[d.adapter] ?? null;
 
 /**
  * Which account a department uses in a project. Most specific wins:

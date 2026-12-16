@@ -1,6 +1,6 @@
 import { resolveAccount, type AccountsConfig } from '../accounts.js';
 import { ADAPTER_OF_PROVIDER, LOGIN, accountWhere, type LoginState } from '../accountsStatus.js';
-import { departmentsForProfile, type ProjectConfig, type StudioConfig } from '../config.js';
+import { departmentsForProfile, providerOf, type ProjectConfig, type StudioConfig } from '../config.js';
 
 export interface AccountRow {
   id: string; provider: string; kind: string; label: string; where: string; secretRef: string | null; models: string[];
@@ -54,8 +54,8 @@ export function buildAccountsView(studio: StudioConfig, cfg: AccountsConfig, pro
 
   const models: Record<string, string[]> = {};
   for (const d of studio.departments) {
-    const prov = studio.adapterProvider[d.adapter];
+    const prov = providerOf(studio, d);
     if (prov && d.model) models[prov] = [...new Set([...(models[prov] ?? []), d.model])];
   }
-  return { accounts, projects: matrices, models, departments: studio.departments.map((d) => ({ id: d.id, name: d.name, provider: studio.adapterProvider[d.adapter] ?? null, account: d.account })) };
+  return { accounts, projects: matrices, models, departments: studio.departments.map((d) => ({ id: d.id, name: d.name, provider: providerOf(studio, d), account: d.account })) };
 }

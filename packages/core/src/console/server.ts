@@ -466,6 +466,8 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
       }
       return send(res, 405, { error: 'method not allowed' });
     } catch (e) {
+      // The answer may already be on the wire (a proxied page that failed halfway): writing headers again would throw and kill the whole console.
+      if (res.headersSent) { console.error(`console: request failed after the response started: ${req.method} ${req.url}: ${e instanceof Error ? e.message : String(e)}`); return void res.end(); }
       if (e instanceof PaperclipHttpError) return send(res, 502, { error: `Paperclip said ${e.status}: ${e.body.slice(0, 300)}` });
       return send(res, 500, { error: e instanceof Error ? e.message : String(e) });
     }

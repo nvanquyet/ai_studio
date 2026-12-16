@@ -19,8 +19,8 @@ describe('planSeed', () => {
   it('lean profile creates one agent per role with unique names', () => {
     const plan = planSeed(studio, accounts, mkProject(), none, guard);
     expect(plan.problems).toEqual([]);
-    expect(plan.agents).toHaveLength(22);
-    expect(new Set(plan.agents.map((a) => a.name)).size).toBe(22);
+    expect(plan.agents).toHaveLength(23);
+    expect(new Set(plan.agents.map((a) => a.name)).size).toBe(23);
   });
 
   it('refuses a repo outside the allowed root, and refuses the Gem Dig reference project', () => {
@@ -59,7 +59,8 @@ describe('planSeed', () => {
       expect(a.name).toMatch(/ \[game-a\]$/);
       const m = (a.create.metadata as any).studio;
       expect(m.project).toBe('game-a');
-      expect(m.account).toMatchObject({ id: expect.any(String), kind: 'subscription', source: 'default' });
+      // every agent logs in as a subscription account, except the Antigravity reviewer: it uses the agy login of this PC (kind none)
+      expect(m.account).toMatchObject({ id: expect.any(String), kind: a.department === 'cross-review' ? 'none' : 'subscription', source: 'default' });
     }
     expect(JSON.stringify(plan)).not.toMatch(/sk-/);
   });
@@ -153,14 +154,14 @@ describe('seedCompany against a fake Paperclip', () => {
     const r = await seedCompany(f.api, studio, accounts, mkProject(), guard, { dryRun: true });
     expect(f.calls.every((c) => c.startsWith('GET'))).toBe(true);
     expect(r.created).toEqual([]);
-    expect(r.plan.agents.length).toBe(22);
+    expect(r.plan.agents.length).toBe(23);
   });
 
-  it('creates 22 agents once, wires reportsTo to real ids, and a second run creates none', async () => {
+  it('creates 23 agents once, wires reportsTo to real ids, and a second run creates none', async () => {
     const f = fake();
     const sleep = async () => {};
     const r1 = await seedCompany(f.api, studio, accounts, mkProject(), guard, { sleep });
-    expect(r1.created).toHaveLength(22);
+    expect(r1.created).toHaveLength(23);
     const producer = f.agents.find((a) => a.name.includes('Producer'))!;
     const tech = f.agents.find((a) => a.name.includes('Technical Director'))!;
     expect(tech.reportsTo).toBe(producer.id);
@@ -170,7 +171,7 @@ describe('seedCompany against a fake Paperclip', () => {
     const api2: PaperclipApi = { async request(m, route, b) { if (m === 'GET' && route === '/companies') return [{ id: 'c1', name: studio.company.name }]; return f.api.request(m, route, b); } } as PaperclipApi;
     const r2 = await seedCompany(api2, studio, accounts, mkProject(), guard, { sleep });
     expect(r2.created).toEqual([]);
-    expect(r2.skippedExisting).toHaveLength(22);
+    expect(r2.skippedExisting).toHaveLength(23);
   });
 
   it('updates drifted managed keys but preserves keys Paperclip added', async () => {
@@ -231,8 +232,8 @@ describe('seedCompany against a fake Paperclip', () => {
     const api2: PaperclipApi = { async request(m, route, b) { if (m === 'GET' && route === '/companies') return [{ id: 'c1', name: studio.company.name }]; return f.api.request(m, route, b); } } as PaperclipApi;
     const x = mkProject({ id: 'game-x', name: 'X', repo: 'C:\\Users\\QuyetNV\\WorkSpace\\Personal\\projects\\game-x', accounts: { claude: 'claude-a1' } });
     const r = await seedCompany(api2, studio, accounts, x, guard, { sleep });
-    expect(r.created).toHaveLength(22);
-    expect(f.agents).toHaveLength(44);
+    expect(r.created).toHaveLength(23);
+    expect(f.agents).toHaveLength(46);
     const qaA = f.agents.find((a) => a.name === 'Quality Assurance / QA Lead [game-a]')!;
     const qaX = f.agents.find((a) => a.name === 'Quality Assurance / QA Lead [game-x]')!;
     expect(qaA.adapterConfig.env.CLAUDE_CONFIG_DIR).toMatch(/claude-main$/);
@@ -246,7 +247,7 @@ describe('seedCompany against a fake Paperclip', () => {
     f.agents.push({ id: 'old1', name: 'Quality Assurance / QA Lead', adapterConfig: { cwd: proj.repo, model: 'x' }, metadata: { studio: { department: 'qa' } } });
     const api2: PaperclipApi = { async request(m, route, b) { if (m === 'GET' && route === '/companies') return [{ id: 'c1', name: studio.company.name }]; return f.api.request(m, route, b); } } as PaperclipApi;
     const r = await seedCompany(api2, studio, accounts, proj, guard, { sleep });
-    expect(r.created).toHaveLength(21);
+    expect(r.created).toHaveLength(22);
     expect(f.agents.filter((a) => a.name.startsWith('Quality Assurance / QA Lead'))).toHaveLength(1);
     expect(f.agents.find((a) => a.id === 'old1')!.name).toBe('Quality Assurance / QA Lead [game-a]');
     // an old agent working in ANOTHER repo is not touched
@@ -254,7 +255,7 @@ describe('seedCompany against a fake Paperclip', () => {
     g.agents.push({ id: 'old2', name: 'Quality Assurance / QA Lead', adapterConfig: { cwd: 'C:\\somewhere\\else' }, metadata: { studio: { department: 'qa' } } });
     const api3: PaperclipApi = { async request(m, route, b) { if (m === 'GET' && route === '/companies') return [{ id: 'c1', name: studio.company.name }]; return g.api.request(m, route, b); } } as PaperclipApi;
     const r3 = await seedCompany(api3, studio, accounts, proj, guard, { sleep });
-    expect(r3.created).toHaveLength(22);
+    expect(r3.created).toHaveLength(23);
     expect(g.agents.find((a) => a.id === 'old2')!.name).toBe('Quality Assurance / QA Lead');
   });
 });

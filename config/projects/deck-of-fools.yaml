@@ -1,0 +1,17 @@
+version: 1
+id: deck-of-fools
+name: Deck of Fools
+repo: ${ROOT:ai-steam}\steam_003
+mode: attached
+access: write
+baseBranch: master
+engine: unity
+engineVersion: 6000.3.18f1
+mcp:
+  - name: unity
+    url: http://127.0.0.1:8080/mcp
+profile: production
+build: {}
+test:
+  command: '"D:\Unity\Editor\6000.3.18f1\Editor\Unity.exe" -batchmode -nographics -runTests -testPlatform EditMode -projectPath "UNITY_PROJECT_BLINDSHIFT" -logFile -'
+assetTools: []

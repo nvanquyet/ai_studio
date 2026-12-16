@@ -1,4 +1,4 @@
-import type { StudioConfig } from '../config.js';
+import { providerOf, type StudioConfig } from '../config.js';
 
 export interface RunningWork {
   department: string;
@@ -21,10 +21,10 @@ export function canStart(studio: StudioConfig, running: readonly RunningWork[], 
   const inDept = running.filter((r) => r.department === department).length;
   if (inDept >= dept.maxConcurrent) return { ok: false, reason: 'department_full' };
 
-  const provider = studio.adapterProvider[dept.adapter];
+  const provider = providerOf(studio, dept);
   const cap = provider ? studio.providers[provider]?.maxConcurrent : undefined;
   if (provider && cap !== undefined) {
-    const sameProvider = new Set(studio.departments.filter((d) => studio.adapterProvider[d.adapter] === provider).map((d) => d.id));
+    const sameProvider = new Set(studio.departments.filter((d) => providerOf(studio, d) === provider).map((d) => d.id));
     const inProvider = running.filter((r) => sameProvider.has(r.department)).length;
     if (inProvider >= cap) return { ok: false, reason: 'provider_full' };
   }

@@ -29,15 +29,15 @@ const studio = (departments: unknown[], extra: Record<string, unknown> = {}) => 
 describe('the real config files', () => {
   const cfg = loadConfig(configDir, (d) => readdirSync(d));
 
-  it('loads and has all 17 departments', () => {
-    expect(cfg.studio.departments).toHaveLength(17);
+  it('loads and has all 18 departments', () => {
+    expect(cfg.studio.departments).toHaveLength(18);
   });
 
   it('profiles are nested lean < standard < full', () => {
     const ids = (p: string) => new Set(departmentsForProfile(cfg.studio, p).map((d) => d.id));
     for (const id of ids('lean')) expect(ids('standard').has(id)).toBe(true);
     for (const id of ids('standard')) expect(ids('full').has(id)).toBe(true);
-    expect(ids('full').size).toBe(17);
+    expect(ids('full').size).toBe(18);
   });
 
   it('every department that other departments review exists and none reviews itself', () => {

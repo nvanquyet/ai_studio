@@ -33,6 +33,13 @@ export const departmentSchema = z
     adapter: z.enum(ADAPTER_TYPES),
     /** Model id for the adapter. Optional: some adapters (hermes) choose the model outside Paperclip. */
     model: z.string().min(1).optional(),
+    /**
+     * Provider this department belongs to. Defaults to the one of its adapter (`adapterProvider`). Set it when one adapter serves several
+     * providers: the `process` adapter runs the Antigravity reviewer (provider `antigravity`) and local tools (provider `local`).
+     */
+    provider: z.string().min(1).optional(),
+    /** `process` adapter only: the command Paperclip runs for each wake-up. Path variables such as ${STUDIO_ROOT} are expanded when the config loads. */
+    process: z.object({ command: z.string().min(1), args: z.array(z.string()).default([]) }).optional(),
     /** Default account (id from accounts.yaml) this department's agents log in as. A project can override it. */
     account: idSchema,
     maxConcurrent: z.number().int().min(1).max(20).default(1),
@@ -98,6 +105,10 @@ export const studioSchema = z
         if (!ids.has(id)) ctx.addIssue({ code: 'custom', path: ['profiles', name], message: `profile "${name}" lists unknown department "${id}"` });
       }
     }
+    for (const [i, d] of s.departments.entries()) {
+      if (d.provider && !(d.provider in s.providers)) ctx.addIssue({ code: 'custom', path: ['departments', i, 'provider'], message: `department "${d.id}" names unknown provider "${d.provider}"` });
+      if (d.adapter !== 'process' && d.process) ctx.addIssue({ code: 'custom', path: ['departments', i, 'process'], message: `department "${d.id}": \`process\` is only for the process adapter` });
+    }
     for (const [adapter, provider] of Object.entries(s.adapterProvider)) {
       if (!(provider in s.providers)) {
         ctx.addIssue({ code: 'custom', path: ['adapterProvider', adapter], message: `adapter "${adapter}" maps to unknown provider "${provider}"` });
@@ -107,6 +118,11 @@ export const studioSchema = z
 
 export type StudioConfig = z.infer<typeof studioSchema>;
 export type DepartmentConfig = z.infer<typeof departmentSchema>;
+
+/** The provider a department's agents run on: its own `provider`, else the one mapped to its adapter, else null. One definition for every rate limit, reviewer and account check. */
+export function providerOf(studio: Pick<StudioConfig, 'adapterProvider'>, dept: Pick<DepartmentConfig, 'adapter' | 'provider'>): string | null {
+  return dept.provider ?? studio.adapterProvider[dept.adapter] ?? null;
+}
 
 /** Departments enabled by a profile; throws on an unknown profile. */
 export function departmentsForProfile(cfg: StudioConfig, profile: string): DepartmentConfig[] {

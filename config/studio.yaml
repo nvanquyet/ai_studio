@@ -12,9 +12,10 @@ readOnlyReferences:
 
 # Rate-limit protection: max agents running at once per provider (subscriptions hit limits fast).
 providers:
-  claude: { maxConcurrent: 3, note: "Claude subscription accounts and/or API keys, listed in accounts.yaml" }
-  openai: { maxConcurrent: 2, note: "ChatGPT subscription accounts for codex and/or API keys, listed in accounts.yaml" }
-  google: { maxConcurrent: 2, note: "Google accounts for gemini and/or API keys, listed in accounts.yaml" }
+  claude: { maxConcurrent: 5, note: "Claude subscription accounts and/or API keys, listed in accounts.yaml" }
+  openai: { maxConcurrent: 3, note: "ChatGPT subscription accounts for codex and/or API keys, listed in accounts.yaml" }
+  google: { maxConcurrent: 2, note: "Gemini CLI. Google no longer accepts a personal sign-in there: only usable with a Gemini API key / Vertex AI" }
+  antigravity: { maxConcurrent: 1, note: "Antigravity CLI (agy), the login already on this PC. Independent reviewer only; weekly quota applies (agy usage)" }
   nous:   { maxConcurrent: 2, note: "Hermes agent; model is chosen inside Hermes" }
   local:  { maxConcurrent: 4, note: "process adapter: scripts, Blender headless, test runners" }
 
@@ -53,7 +54,7 @@ departments:
       - { id: producer, title: Producer, prompt: producer.md }
       - { id: scrum-master, title: Scrum Master, reportsTo: producer, prompt: scrum-master.md }
     skills: [sprint-plan, estimate, milestone-review, scope-check, retrospective, sprint-status, gate-check]
-    reviewers: [chief-of-staff]
+    reviewers: [cross-review, chief-of-staff]
     toolPolicy: docs-only
     writeScopes: ["production/**", "docs/**"]
 
@@ -71,7 +72,7 @@ departments:
       - { id: level-designer, title: Level Designer, reportsTo: creative-director }
       - { id: ux-designer, title: UX Designer, reportsTo: creative-director }
     skills: [design-system, quick-design, balance-check, ux-design, prototype-fast, level-design, game-feel]
-    reviewers: [engineering, qa]
+    reviewers: [cross-review, engineering, qa]
     toolPolicy: docs-only
     writeScopes: ["design/**", "docs/**"]
 
@@ -91,9 +92,29 @@ departments:
       - { id: ui-programmer, title: UI Programmer, reportsTo: lead-programmer }
       - { id: tools-programmer, title: Tools Programmer, reportsTo: lead-programmer }
     skills: [code-review, tech-debt, engine-router, performance-optimization, save-systems, input-systems, unity-csharp-scripting, phaser-core, godot-gdscript]
-    reviewers: [qa, design]
+    reviewers: [cross-review, qa, design]
     toolPolicy: code
     writeScopes: ["src/**", "Assets/**", "tests/**", "tools/**"]
+
+  # Independent reviewer: a different model family from the workers, run through the Antigravity CLI the owner is already signed in to.
+  # It reads the bundle named in the issue (text only, tools off) and comments a verdict. It never writes files.
+  - id: cross-review
+    name: Independent Review
+    adapter: process
+    provider: antigravity
+    process:
+      command: node
+      args: ["${STUDIO_ROOT}/packages/core/src/review/agyReview.mjs"]
+    account: antigravity-main
+    model: gemini-4-hydrogen-high
+    maxConcurrent: 1
+    budgetMonthlyUsd: 0
+    roles:
+      - { id: independent-reviewer, title: Independent Reviewer, prompt: independent-reviewer.md }
+    skills: [code-review, test-evidence-review, design-review]
+    reviewers: [qa]
+    toolPolicy: docs-only
+    writeScopes: []
 
   - id: qa
     name: Quality Assurance
@@ -122,7 +143,7 @@ departments:
       - { id: art-director, title: Art Director }
       - { id: concept-artist, title: 2D Artist, reportsTo: art-director }
     skills: [art-bible, asset-spec, pixel-art-studio, codixel, ai-pixel-art-image-generation, create-game-assets]
-    reviewers: [engineering, design]
+    reviewers: [cross-review, engineering, design]
     toolPolicy: assets
     writeScopes: ["assets/art/**", "design/art/**"]
 
@@ -136,7 +157,7 @@ departments:
     roles:
       - { id: modeler-3d, title: 3D Modeler }
     skills: [blender-core, blender-hardsurface-modeling, blender-retopology-uv, blender-pbr-materials, blender-texturing, blender-texture-baking, blender-asset-qa, blender-export-pipelines, blender-game-optimization, blender-image-to-3d]
-    reviewers: [art-2d, engineering]
+    reviewers: [cross-review, art-2d, engineering]
     toolPolicy: assets
     writeScopes: ["assets/models/**"]
 
@@ -150,7 +171,7 @@ departments:
     roles:
       - { id: animator, title: Animator }
     skills: [blender-core, blender-animation, blender-character-rigging, blender-facial-shapekeys, blender-export-pipelines, blender-pipeline-automation]
-    reviewers: [art-3d, engineering]
+    reviewers: [cross-review, art-3d, engineering]
     toolPolicy: assets
     writeScopes: ["assets/animations/**"]
 
@@ -164,7 +185,7 @@ departments:
     roles:
       - { id: technical-artist, title: Technical Artist }
     skills: [shader-programming, blender-stylized-npr, team-polish, game-feel]
-    reviewers: [engineering, art-2d]
+    reviewers: [cross-review, engineering, art-2d]
     toolPolicy: assets
     writeScopes: ["assets/shaders/**", "assets/vfx/**"]
 
@@ -283,10 +304,23 @@ departments:
 
 # Which departments are on for a project. A project picks one profile (config/projects/*.yaml).
 profiles:
+  production:
+    - pmo
+    - design
+    - engineering
+    - cross-review
+    - qa
+    - art-2d
+    - art-3d
+    - animation
+    - tech-art
+    - security
+    - devops
   lean:
     - pmo
     - design
     - engineering
+    - cross-review
     - qa
     - art-2d
     - security
@@ -296,6 +330,7 @@ profiles:
     - pmo
     - design
     - engineering
+    - cross-review
     - qa
     - art-2d
     - art-3d
@@ -310,6 +345,7 @@ profiles:
     - pmo
     - design
     - engineering
+    - cross-review
     - qa
     - art-2d
     - art-3d
