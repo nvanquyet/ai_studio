@@ -47,3 +47,85 @@ table { width:100%; border-collapse:collapse; } th { text-align:left; color:var(
 @media (max-width: 900px) { #sidebar { width:64px; } #sidebar .sub, #nav .group, #nav .beta, .ptext, .caret, .me, .brand div { display:none; } #nav a { font-size:0; } }
 #sidebar #nav { flex-wrap:nowrap; align-items:stretch; gap:1px; }
 #nav a { justify-content:flex-start; text-align:left; }
+/* Client workspace */
+:root { --accent:#86a3ff; --muted:#a2adc0; --panel:#151c28; --panel2:#202a3a; --bg:#0d121c; --line:#293445; }
+#sidebar { width:210px; }
+.brand { min-height:48px; }
+#nav .group { color:#818fa6; }
+#top { min-height:68px; padding:10px 24px; }
+.projectPicker { position:relative; min-width:190px; max-width:290px; }
+.projectPicker .menu { top:calc(100% + 6px); left:0; width:max(100%,280px); }
+.projectbtn { background:#101724; }
+.projectbtn .pdot { background:#62dcc7; width:8px; height:8px; border-radius:100%; }
+.crumbs #crumbProject,.crumbs .sep { display:none; }
+#chips .chip { background:none; border:none; }
+button.primary { background:#96b1ff; color:#0e1c37; font-weight:650; border:0; padding:9px 16px; }
+button.primary:hover { background:#b3c8ff; }
+button:disabled { opacity:.55; cursor:default; }
+.tab { padding:24px clamp(14px,2.2vw,40px); }
+#tab-dashboard>* { max-width:1580px; margin-inline:auto; }
+.spread { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+.eyebrow { font-size:11px; font-weight:600; letter-spacing:.095em; color:var(--muted); text-transform:uppercase; }
+.projectTitle .eyebrow { color:#75dcc8; }
+.projectTitle h2 { margin:4px 0 0; font-size:28px; letter-spacing:-.03em; }
+.actions { flex-wrap:wrap; }
+#meters { margin-block:20px; display:grid; grid-template-columns:repeat(3,1fr); background:var(--panel); border-radius:14px; border:1px solid var(--line); }
+.meter { padding:18px 22px; min-width:0; }
+.meter + .meter { border-left:1px solid var(--line); }
+.meter strong { font-size:30px; display:block; font-variant-numeric:tabular-nums; margin:4px 0; }
+.meter .bar { margin:8px 0; height:5px; background:#2c374a; }
+.meter:first-child .bar i { background:#64ddc2; }
+.meter:last-child .bar i { background:#b7a2ff; }
+.meter small,.routing small,.balance small,.phaseRail small,.bubble small { display:block; color:var(--muted); }
+.projectGrid { display:grid; grid-template-columns:minmax(0,1fr) minmax(305px,32%); gap:18px; }
+.projectGrid>div { min-width:0; }
+.projectGrid .panel { padding:19px; overflow-wrap:anywhere; }
+.projectGrid h3 { font-size:16px; margin:0; }
+.phaseRail { display:flex; gap:6px; margin:16px 0; }
+.phaseRail>div { padding:8px 12px; flex:1; border-top:2px solid #34455e; background:#1c2635; border-radius:3px; font-weight:600; }
+.phaseRail .current { color:#80ead4; border-color:currentColor; background:#183639; }
+.phaseRail small { font-weight:400; }
+.legacy { background:none; width:100%; display:flex; align-items:center; gap:11px; border:0; border-top:1px solid var(--line); padding:12px 2px; border-radius:0; text-align:left; }
+.legacy:hover { background:var(--panel2); }
+.legacy span:first-of-type { flex:1; }
+.legacy code { color:var(--accent); min-width:54px; }
+.dagwrap { overflow:auto; max-height:440px; background:radial-gradient(#314058 1px,transparent 1px) 0 0 / 16px 16px; padding:12px; }
+.dag { position:relative; }
+.dag svg { width:100%; height:100%; fill:none; stroke:#7591ce; stroke-width:1.6; }
+.dag button { position:absolute; text-align:left; width:195px; height:76px; border-left:3px solid #66779b; }
+.node small { color:var(--muted); }
+.node span { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; font-size:13px; }
+.node.merged { border-color:#49c6a9; }
+.node.in_progress { border-color:var(--accent); }
+.node.blocked { border-color:var(--err); }
+.people { display:grid; grid-template-columns:repeat(auto-fill,minmax(215px,1fr)); gap:10px 22px; font-size:12px; margin-top:14px; }
+.people .spread { border-top:1px solid var(--line); padding-top:7px; }
+#messages { max-height:315px; overflow:auto; font-size:13px; }
+.bubble,.event,.balance { padding:10px 0; border-bottom:1px solid var(--line); white-space:pre-wrap; font-size:13px; }
+.bubble small { color:var(--accent); margin-bottom:5px; }
+.chat textarea,.briefsheet textarea { width:100%; padding:12px; background:#0e1623; margin:12px 0 6px; }
+.chat textarea { min-height:85px; }
+.chat button { width:100%; }
+.briefsheet { max-width:900px; margin:auto; }
+.notice { padding:12px; border-radius:7px; background:#422d1f; color:#ffd094; overflow-wrap:anywhere; margin-bottom:12px; }
+.routing { margin-bottom:22px; }
+.routing .sticky { position:sticky; top:-24px; background:var(--bg); padding:12px 0; z-index:5; }
+.routeTable { overflow:auto; }
+.routeTable td { min-width:130px; vertical-align:middle; }
+.routeTable tr:first-child td { background:#182641; }
+.routeTable select { width:100%; margin:3px 0; font-size:13px; }
+.routeTable select[hidden] { display:none; }
+.renders { display:flex; gap:12px; overflow:auto; }
+.renders img { height:165px; border-radius:6px; }
+@media(max-width:1120px) { #chips .chip:nth-child(n+3) { display:none; } .projectGrid { grid-template-columns:1fr; } .chat { margin-bottom:14px; } }
+@media(max-width:900px) { #sidebar { width:155px; } #nav a { font-size:12px; } .projectbtn .ptext,.projectbtn .caret { display:flex; } .meter { padding:12px; } #top { gap:8px; } .phaseRail>div { padding:6px; } }
+@media(max-width:670px) { #app { flex-direction:column; height:100dvh; } #sidebar { width:100%; padding:5px; } #sidebar .brand,#sidebar .sidefoot,#top #chips { display:none; } #nav { flex-direction:row; flex-wrap:nowrap; } #nav a { white-space:nowrap; } #content { min-height:0; } #top { padding:7px 12px; } #meters { font-size:12px; } .meter strong { font-size:23px; } .meter .eyebrow { min-height:38px; font-size:10px; } .row2 { grid-template-columns:1fr; } }
+#app { color-scheme:dark; }
+#app * { scrollbar-width:thin; scrollbar-color:#445570 transparent; }
+#messageCto { flex:none; white-space:nowrap; }
+#chatHint { margin:9px 0 0; line-height:1.5; }
+.chat textarea:focus { outline:2px solid var(--accent); outline-offset:2px; }
+.bubble { overflow-wrap:anywhere; }
+.acard details { overflow-wrap:anywhere; }
+@media(max-width:880px) { #chips { display:none; } #messageCto { padding:7px; font-size:12px; margin-left:auto; } }
+@media(max-width:540px) { .crumbs { display:none; } .projectbtn { min-width:0; } }

@@ -1,10 +1,13 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { realpathSync, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { parse } from 'yaml';
 import { classifyChange, type ApprovalRules } from '../classifier.js';
 import { departmentsForProfile, type ProjectConfig, type StudioConfig } from '../config.js';
-import { resolveAccount, type AccountsConfig } from '../accounts.js';
+import { instance, stateOf } from '../agency/state.js';
+import { worktrees } from '../agency/workspace.js';
+import { isInside } from '../pathGuard.js';
+import { routesFor, isActive, adapters, resolveAccount, type AccountsConfig } from '../accounts.js';
 import { matchesAny } from '../glob.js';
 import { changedPaths, diffText, isClean, realGit, untrackedPaths } from '../gate/git.js';
 import { FORBIDDEN_PATHS } from '../gate/mergeGate.js';
@@ -38,12 +41,12 @@ interface RawIssue extends IssueRow {
 }
 
 const list = async <T>(ctx: FeatureCtx, route: string, key?: string): Promise<T[]> => { try { return asList<T>(await ctx.api.request('GET', route), key); } catch { return []; } };
-const getProject = (ctx: FeatureCtx, id: string | null) => ctx.projects.find((p) => p.id === id) ?? ctx.projects[0] ?? null;
+const getProject = (ctx: FeatureCtx, id: string | null) => id ? ctx.projects.find((p) => p.id === id) ?? null : ctx.projects[0] ?? null;
 
 async function projectScope(ctx: FeatureCtx, project: ProjectConfig) {
   const agents = (await list<RawAgent>(ctx, `/companies/${ctx.companyId}/agents`, 'agents')).filter((a) => a.metadata?.studio?.project === project.id);
   const pc = (await list<{ id: string; name: string }>(ctx, `/companies/${ctx.companyId}/projects`, 'projects')).find((p) => p.name === project.name);
-  const issues = (await list<RawIssue>(ctx, `/companies/${ctx.companyId}/issues?limit=500`, 'issues')).filter((i) => !pc || i.projectId === pc.id);
+  const issues = (await list<RawIssue>(ctx, `/companies/${ctx.companyId}/issues?limit=500`, 'issues')).filter((i) => !!pc && i.projectId === pc.id);
   return { agents, pc, issues };
 }
 
@@ -62,10 +65,11 @@ const MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg'
 export function resolveWorktreeFile(cwd: string, rel: string): { abs: string; mime: string; kind: FileKind } {
   if (!rel || rel.includes('\0') || path.isAbsolute(rel) || /^[A-Za-z]:/.test(rel)) throw new Error('bad path');
   const norm = rel.replace(/\\/g, '/');
-  if (norm.split('/').includes('..')) throw new Error('bad path');
+  if (norm.includes(':') || norm.split('/').some((s) => ['..','.git'].includes(s.toLowerCase()))) throw new Error('bad path');
   if (matchesAny(norm, FORBIDDEN_PATHS)) throw new Error('this file is not served (looks like a secret)');
   const root = path.resolve(cwd); const abs = path.resolve(root, norm);
   if (abs !== root && !abs.startsWith(root + path.sep)) throw new Error('bad path');
+  if (!isInside(realpathSync(root), realpathSync(abs))) throw new Error('bad link');
   const st = statSync(abs);
   if (!st.isFile()) throw new Error('not a file');
   if (st.size > 8 * 1024 * 1024) throw new Error('file too large to preview');
@@ -105,6 +109,7 @@ export async function tasksList(ctx: FeatureCtx, projectId: string | null): Prom
 export type StepState = 'done' | 'current' | 'todo' | 'blocked';
 export interface FlowStep { key: string; label: string; state: StepState; note?: string }
 export interface TaskDetail {
+  evidence?: import('../agency/state.js').Evidence; commits?: string[];
   task: TaskRow; description: string;
   comments: { who: string; at: string; body: string }[];
   workspace: { cwd: string; branch: string; base: string; exists: boolean } | null;
@@ -120,18 +125,21 @@ const isMerged = (repo: string, base: string, branch: string): boolean => {
 export async function taskDetail(ctx: FeatureCtx, projectId: string | null, ref: string): Promise<TaskDetail> {
   const project = getProject(ctx, projectId); if (!project) throw new Error('unknown project');
   const issue = await ctx.api.request<RawIssue>('GET', `/issues/${encodeURIComponent(ref)}`);
-  const { agents } = await projectScope(ctx, project);
+  const { agents, pc } = await projectScope(ctx, project);
+  if (!pc || issue.projectId !== pc.id) throw Error('Task belongs to another project');
+  const evidence = stateOf(instance(ctx.vars, project)).tasks[issue.id];
   const am = new Map(agents.map((a) => [a.id, a]));
   const row = taskRow(ctx, issue, am);
   const comments = (await list<{ authorAgentId?: string | null; authorUserId?: string | null; body?: string; createdAt: string }>(ctx, `/issues/${issue.id}/comments`))
-    .map((c) => ({ who: c.authorAgentId ? roleOf(am.get(c.authorAgentId)) ?? 'agent' : c.authorUserId === 'local-board' ? 'CTO (you)' : 'system', at: c.createdAt, body: (c.body ?? '').slice(0, 6000) }))
+    .map((c) => ({ who: c.authorAgentId ? roleOf(am.get(c.authorAgentId)) ?? 'agent' : c.authorUserId === 'local-board' ? 'Client' : 'system', at: c.createdAt, body: (c.body ?? '').slice(0, 6000) }))
     .sort((a, b) => (a.at < b.at ? -1 : 1));
-  const ws = issue.currentExecutionWorkspace ?? null;
+  const ws = evidence?.cwd && evidence.branch ? { cwd: evidence.cwd, branchName: evidence.branch, baseRef: evidence.base } : issue.currentExecutionWorkspace ?? null;
+  if (ws && existsSync(ws.cwd) && !worktrees(project.repo).some((w) => !path.relative(ws.cwd,w.cwd))) throw Error('Unknown workspace');
   const base = ws?.baseRef ?? project.baseBranch;
   const exists = !!ws && existsSync(ws.cwd);
   let files: TaskDetail['files'] = []; let diff = ''; let truncated = false;
-  if (ws && exists) {
-    const paths = [...new Set([...changedPaths(ws.cwd, base), ...untrackedPaths(ws.cwd)])];
+  if (ws && exists && ws.branchName && path.relative(project.repo,ws.cwd)) {
+    const paths = evidence?.files ?? [...new Set([...changedPaths(ws.cwd, base), ...untrackedPaths(ws.cwd)])];
     files = paths.map((p) => ({ path: p, kind: fileKind(p), bytes: (() => { try { return statSync(path.join(ws.cwd, p)).size; } catch { return null; } })() }));
     diff = diffText(ws.cwd, base);
     for (const rel of untrackedPaths(ws.cwd)) {
@@ -140,23 +148,34 @@ export async function taskDetail(ctx: FeatureCtx, projectId: string | null, ref:
     }
     if (diff.length > 150_000) { diff = diff.slice(0, 150_000); truncated = true; }
   }
+  if (evidence?.merged && !files.length && evidence.files) {
+    files = evidence.files.map((p) => ({ path:p, kind:fileKind(p), bytes:null }));
+  }
   const approvals = (await list<RawApproval>(ctx, `/companies/${ctx.companyId}/approvals`, 'approvals')).filter((a) => a.payload?.kind === 'studio-l2-merge' && a.payload.issueId === issue.id);
   const latest = approvals.sort((a, b) => ((a.createdAt ?? '') < (b.createdAt ?? '') ? 1 : -1))[0];
   const card = latest ? toCard(latest, new Map([[issue.id, row.identifier]])) : null;
-  const merged = !!ws && isMerged(project.repo, base, ws.branchName);
-  return { task: row, description: issue.description ?? '', comments, workspace: ws ? { cwd: ws.cwd, branch: ws.branchName, base, exists } : null, files, diff, diffTruncated: truncated, card, merged, steps: flowSteps(row, issue, card, merged) };
+  const merged = !!evidence?.merged || !!ws?.branchName && isMerged(project.repo, base, ws.branchName);
+  const commits = evidence?.head ? [evidence.head] : ws?.branchName && exists ? realGit(ws.cwd, ['log','-5','--format=%h %s',base + '..HEAD']).split('\n').filter(Boolean) : [];
+  return { evidence, commits, task: row, description: issue.description ?? '', comments, workspace: ws ? { cwd: ws.cwd, branch: ws.branchName || project.baseBranch, base, exists } : null, files, diff, diffTruncated: truncated, card, merged, steps: flowSteps(row, issue, card, merged, evidence?.checks) };
 }
 
-/** The L2 life of a task as the CTO reads it. Pure. */
-export function flowSteps(row: TaskRow, issue: RawIssue, card: CtoCard | null, merged: boolean): FlowStep[] {
+/** Present the actual checks for a specific change when available. */
+export function flowSteps(row: TaskRow, issue: RawIssue, card: CtoCard | null, merged: boolean, checks?: NonNullable<TaskDetail["evidence"]>["checks"]): FlowStep[] {
   const st = issueGateState(issue as never);
   const working = issue.status === 'in_progress' || issue.status === 'todo' || issue.status === 'blocked';
   const steps: FlowStep[] = [];
   steps.push({ key: 'work', label: `Work (${row.agent ?? 'agent'})`, state: working ? (issue.status === 'blocked' ? 'blocked' : 'current') : 'done', note: issue.status });
+  if (checks) {
+    steps.push({ key: 'gate', label: 'QA + security check', state: checks.test ? 'done' : 'current' });
+    steps.push({ key: 'review', label: 'Independent review', state: checks.review ? 'done' : checks.test ? 'current' : 'todo' });
+    if (checks.cto || row.level === 'L2') steps.push({ key: 'cto', label: 'CTO Agent review', state: checks.cto ? 'done' : checks.review ? 'current' : 'todo' });
+    steps.push({ key: 'merge', label: 'Merged into base', state: merged ? 'done' : 'todo' });
+    return steps;
+  }
   if (row.reviewer) steps.push({ key: 'review', label: `Cross-review (${row.reviewer})`, state: working ? 'todo' : st.crossReview === 'approved' ? 'done' : st.crossReview === 'changes_requested' ? 'blocked' : 'current', note: st.crossReview });
-  steps.push({ key: 'gate', label: 'QA + security check', state: merged ? 'done' : st.finished ? 'current' : 'todo', note: st.finished ? 'run the gate check below' : '' });
-  if (row.level === 'L2' || card) steps.push({ key: 'cto', label: 'CTO approval card', state: card?.status === 'approved' || merged ? 'done' : card?.status === 'rejected' ? 'blocked' : card ? 'current' : 'todo', note: card ? card.status : 'created by the gate' });
-  steps.push({ key: 'merge', label: 'Merged into main', state: merged ? 'done' : 'todo' });
+  steps.push({ key: 'gate', label: 'QA + security check', state: merged ? 'done' : st.finished ? 'current' : 'todo', note: st.finished ? 'Automatic verification' : '' });
+  if (row.level === 'L2' || card) steps.push({ key: 'cto', label: 'CTO Agent review', state: card?.status === 'approved' || merged ? 'done' : card?.status === 'rejected' ? 'blocked' : card ? 'current' : 'todo', note: card ? card.status : 'Internal decision' });
+  steps.push({ key: 'merge', label: 'Merged into base', state: merged ? 'done' : 'todo' });
   return steps;
 }
 
@@ -164,13 +183,15 @@ export function flowSteps(row: TaskRow, issue: RawIssue, card: CtoCard | null, m
 export async function orgView(ctx: FeatureCtx, projectId: string | null) {
   const project = getProject(ctx, projectId); if (!project) return { project: null, departments: [] };
   const { agents } = await projectScope(ctx, project);
-  const on = new Set(ctx.studio.profiles[project.profile] ?? []);
+  const routes = routesFor(ctx.studio, ctx.accounts, project);
+  const phase = Math.max(1, stateOf(instance(ctx.vars, project)).phase);
+  const on = new Set(Object.entries(routes).filter(([,t]) => isActive(t,phase)).map(([k]) => k));
   return {
     project: project.id,
     departments: ctx.studio.departments.map((d) => {
       const r = resolveAccount(ctx.studio, ctx.accounts, project, d);
       return {
-        id: d.id, name: d.name, enabled: on.has(d.id), adapter: d.adapter, model: d.model ?? null, account: r?.id ?? null,
+        id: d.id, name: d.name, enabled: on.has(d.id), adapter: adapters[r?.account.provider ?? ''] ?? d.adapter, model: routes[d.id]?.model ?? d.model ?? null, account: r?.id ?? null,
         budgetMonthlyUsd: d.budgetMonthlyUsd, maxConcurrent: d.maxConcurrent, skills: d.skills.length, reviewers: d.reviewers, writeScopes: d.writeScopes,
         roles: d.roles.map((role) => { const a = agents.find((x) => x.metadata?.studio?.department === d.id && x.metadata.studio.role === role.id); return { id: role.id, title: role.title, reportsTo: role.reportsTo ?? null, agentId: a?.id ?? null, status: a?.status ?? (on.has(d.id) ? 'not seeded' : 'off') }; }),
       };
@@ -248,13 +269,13 @@ export async function costsView(ctx: FeatureCtx) {
 }
 
 // ---------------------------------------------------------------- usage per account / project
-export async function usageView(ctx: FeatureCtx) {
+export async function usageView(ctx: FeatureCtx, projectId?: string) {
   const byAgent = await list<{ agentId: string; costCents: number; inputTokens: number; outputTokens: number; apiRunCount: number; subscriptionRunCount: number }>(ctx, `/companies/${ctx.companyId}/costs/by-agent`);
   const agents = new Map((await list<RawAgent>(ctx, `/companies/${ctx.companyId}/agents`, 'agents')).map((a) => [a.id, a]));
   const zero = () => ({ tokensIn: 0, tokensOut: 0, costUsd: 0, apiRuns: 0, subRuns: 0, agents: 0 });
   const acc = new Map<string, ReturnType<typeof zero>>(); const proj = new Map<string, ReturnType<typeof zero>>();
   const add = (m: Map<string, ReturnType<typeof zero>>, k: string, r: (typeof byAgent)[number]) => { const x = m.get(k) ?? zero(); x.tokensIn += r.inputTokens; x.tokensOut += r.outputTokens; x.costUsd += r.costCents / 100; x.apiRuns += r.apiRunCount; x.subRuns += r.subscriptionRunCount; x.agents += 1; m.set(k, x); };
-  for (const r of byAgent) { const s = agents.get(r.agentId)?.metadata?.studio; add(acc, s?.account?.id ?? '?', r); add(proj, s?.project ?? '?', r); }
+  for (const r of byAgent) { const s = agents.get(r.agentId)?.metadata?.studio; if (projectId && s?.project !== projectId) continue; add(acc, s?.account?.id ?? '?', r); add(proj, s?.project ?? '?', r); }
   const summary = await ctx.api.request<Record<string, number>>('GET', `/companies/${ctx.companyId}/costs/summary`).catch(() => ({} as Record<string, number>));
   return {
     company: { spendUsd: (summary.spendCents ?? 0) / 100, budgetUsd: (summary.budgetCents ?? 0) / 100 },
@@ -264,7 +285,7 @@ export async function usageView(ctx: FeatureCtx) {
         percentBudget: lim.monthlyBudgetUsd ? Math.round((u.costUsd / lim.monthlyBudgetUsd) * 100) : null,
         percentTokens: lim.monthlyTokens ? Math.round((tokens / lim.monthlyTokens) * 100) : null };
     }),
-    projects: ctx.projects.map((p) => { const u = proj.get(p.id) ?? zero(); return { id: p.id, name: p.name, ...u, tokens: u.tokensIn + u.tokensOut }; }),
+    projects: ctx.projects.filter((p) => !projectId || p.id === projectId).map((p) => { const u = proj.get(p.id) ?? zero(); return { id: p.id, name: p.name, ...u, tokens: u.tokensIn + u.tokensOut }; }),
     note: 'API-key accounts are priced per token in USD. Subscription accounts cost no per-token money: they consume the plan quota, which only the provider knows, so the limits shown are the soft limits you set on the account.',
   };
 }
@@ -300,4 +321,37 @@ export function hostJobsStatus(dataDir: string): { passphraseStored: boolean; ta
   const ps = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "foreach($n in 'AIStudio-Backup','AIStudio-AuditExport'){ $t=Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue; if($t){ $i=Get-ScheduledTaskInfo -TaskName $n; \"$n|1|$($i.NextRunTime)\" } else { \"$n|0|\" } }"], { encoding: 'utf8', timeout: 20_000 });
   const rows = (ps.stdout ?? '').split(/\r?\n/).filter(Boolean).map((l) => l.split('|'));
   return { passphraseStored, tasks: ['AIStudio-Backup', 'AIStudio-AuditExport'].map((name) => { const r = rows.find((x) => x[0] === name); return { name, installed: r?.[1] === '1', next: r?.[2] || null }; }) };
+}
+
+// ---------------------------------------------------------------- agent history
+export interface AgentHistory {
+  agent: { id: string; role: string; department: string; status: string };
+  now: { identifier: string; title: string; status: string; since?: string }[];
+  history: { at: string; identifier?: string; title?: string; status: string; error?: string }[];
+  next: { id: string; title: string; ready: boolean; waitingFor: string[] }[];
+}
+
+/** What one agent is doing now, what it did (its recent runs) and what is queued next for its department. */
+export async function agentHistory(ctx: FeatureCtx, projectId: string | null, agentId: string): Promise<AgentHistory> {
+  const project = getProject(ctx, projectId); if (!project) throw new Error('unknown project');
+  const { agents, issues } = await projectScope(ctx, project);
+  const a = agents.find((x) => x.id === agentId); if (!a) throw new Error('unknown agent');
+  const dept = String((a.metadata as { studio?: { department?: string } } | undefined)?.studio?.department ?? '');
+  const byId = new Map(issues.map((i) => [i.id, i]));
+  const mine = issues.filter((i) => (i as { assigneeAgentId?: string | null }).assigneeAgentId === agentId && !['done', 'cancelled'].includes(String(i.status)));
+  const now = mine.map((i) => ({ identifier: String((i as { identifier?: string }).identifier ?? ''), title: String((i as { title?: string }).title ?? ''), status: String(i.status), since: i.updatedAt }));
+  const runs = await list<{ agentId: string; status: string; createdAt: string; error?: string | null; issueId?: string | null }>(ctx, `/companies/${ctx.companyId}/heartbeat-runs?limit=300`, 'runs');
+  const history = runs.filter((r) => r.agentId === agentId).sort((x, y) => (x.createdAt < y.createdAt ? 1 : -1)).slice(0, 25).map((r) => {
+    const iss = r.issueId ? byId.get(r.issueId) as { identifier?: string; title?: string } | undefined : undefined;
+    return { at: r.createdAt, identifier: iss?.identifier, title: iss?.title, status: r.status, error: r.error ? String(r.error).slice(0, 240) : undefined };
+  });
+  let next: AgentHistory['next'] = [];
+  try {
+    const st = stateOf(instance(ctx.vars, project));
+    const items = (await import('../agency/planner.js')).loadItems(project.repo);
+    const done = (id: string) => !!st.tasks[st.issued[id] ?? '']?.merged;
+    next = items.filter((it) => it.department === dept && !st.issued[it.id] && !done(it.id)).slice(0, 8)
+      .map((it) => { const waitingFor = it.after.filter((d) => !done(d)); return { id: it.id, title: it.title.slice(0, 90), ready: waitingFor.length === 0, waitingFor }; });
+  } catch { /* backlog unreadable: show nothing */ }
+  return { agent: { id: a.id, role: String((a.metadata as { studio?: { role?: string } } | undefined)?.studio?.role ?? a.name), department: dept, status: String(a.status) }, now, history, next };
 }

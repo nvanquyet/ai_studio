@@ -4,7 +4,8 @@ name: Deck of Fools
 repo: ${ROOT:ai-steam}\steam_003
 mode: attached
 access: write
-baseBranch: master
+baseBranch: develop
+worktreeDir: F:\DeckOfFools-worktrees
 engine: unity
 engineVersion: 6000.3.18f1
 mcp:
@@ -13,5 +14,224 @@ mcp:
 profile: production
 build: {}
 test:
-  command: '"D:\Unity\Editor\6000.3.18f1\Editor\Unity.exe" -batchmode -nographics -runTests -testPlatform EditMode -projectPath "UNITY_PROJECT_BLINDSHIFT" -logFile -'
+  command: '"D:\Unity\Editor\6000.3.18f1\Editor\Unity.exe" -batchmode -nographics
+    -runTests -testPlatform EditMode -projectPath "UNITY_PROJECT_BLINDSHIFT"
+    -logFile -'
+milestone:
+  name: "M1 - one full match vs bots, seated at the table, cards dealt and played, with screenshots"
+  shots: { dir: "production/qa/evidence/m1", min: 8 }
+  everyMinutes: 180
+  maxFocus: 6
 assetTools: []
+flow:
+  codePaths: [ "UNITY_PROJECT_BLINDSHIFT/Assets/_GAME/Scripts/**" ]
+  excludePaths: [ "**/Editor/**", "**/Tests/**" ]
+  l2Paths:
+    [
+      "design/gdd/**",
+      "design/art-bible/**",
+      "docs/architecture/**",
+      "config/gameplay/**",
+      "UNITY_PROJECT_BLINDSHIFT/ProjectSettings/**"
+    ]
+  bannedPatterns:
+    [
+      '\bOnGUI\s*\(',
+      '\bGUILayout\.',
+      'new GameObject\s*\(',
+      'CreatePrimitive\s*\('
+    ]
+  brief: design/MASTER_BRIEF.md
+  gdd: docs/gdd-deck-of-fools.source.txt
+  reference: docs/unity-standards.md
+routes:
+  cto:
+    mode: active
+    fromPhase: 1
+    account: claude-main
+    model: claude-sonnet-5-5
+    effort: high
+    fallback:
+      account: codex-main
+      model: gpt-6-sol
+      effort: high
+  cross-review:
+    mode: active
+    fromPhase: 1
+    account: codex-main
+    model: gpt-6-sol
+    effort: high
+    fallback:
+      account: claude-main
+      model: claude-sonnet-5-5
+      effort: high
+  design:
+    mode: active
+    fromPhase: 1
+    account: antigravity-main
+    model: gemini-4-hydrogen-high
+    effort: medium
+    fallback:
+      account: codex-main
+      model: gpt-6-sol
+      effort: high
+  art-2d:
+    mode: active
+    fromPhase: 1
+    account: antigravity-main
+    model: gemini-4-hydrogen-high
+    effort: high
+    fallback:
+      account: codex-main
+      model: gpt-6-sol
+      effort: high
+  art-3d:
+    mode: active
+    fromPhase: 1
+    account: codex-main
+    model: gpt-6-sol
+    effort: high
+    fallback:
+      account: claude-main
+      model: claude-sonnet-5-5
+      effort: high
+  engineering:
+    mode: active
+    fromPhase: 1
+    account: claude-main
+    model: claude-sonnet-5-5
+    effort: high
+    fallback:
+      account: codex-main
+      model: gpt-6-sol
+      effort: high
+  tech-art:
+    mode: active
+    fromPhase: 1
+    account: claude-main
+    model: claude-sonnet-5-5
+    effort: high
+    fallback:
+      account: codex-main
+      model: gpt-6-sol
+      effort: high
+  animation:
+    mode: active
+    fromPhase: 1
+    account: codex-main
+    model: gpt-6-sol
+    effort: high
+    fallback:
+      account: claude-main
+      model: claude-sonnet-5-5
+      effort: high
+  pmo:
+    mode: active
+    fromPhase: 1
+    account: antigravity-main
+    model: gemini-4-hydrogen-high
+    effort: medium
+    fallback:
+      account: codex-main
+      model: gpt-6-sol
+      effort: high
+  qa:
+    mode: active
+    fromPhase: 1
+    account: antigravity-main
+    model: gemini-4-hydrogen-high
+    effort: high
+    fallback:
+      account: codex-main
+      model: gpt-6-sol
+      effort: high
+  security:
+    mode: phase
+    fromPhase: 4
+    account: antigravity-main
+    model: gemini-4-hydrogen-high
+    effort: medium
+    fallback:
+      account: codex-main
+      model: gpt-6-sol
+      effort: high
+  devops:
+    mode: phase
+    fromPhase: 4
+    account: codex-main
+    model: gpt-6-sol
+    effort: high
+    fallback:
+      account: claude-main
+      model: claude-sonnet-5-5
+      effort: high
+  audio:
+    mode: phase
+    fromPhase: 2
+    account: antigravity-main
+    model: gemini-4-hydrogen-high
+    effort: medium
+    fallback:
+      account: codex-main
+      model: gpt-6-sol
+      effort: high
+  narrative:
+    mode: deferred
+    fromPhase: 1
+    account: antigravity-main
+    model: gemini-4-hydrogen-high
+    effort: medium
+    fallback:
+      account: codex-main
+      model: gpt-6-sol
+      effort: high
+  marketing:
+    mode: phase
+    fromPhase: 4
+    account: antigravity-main
+    model: gemini-4-hydrogen-high
+    effort: medium
+    fallback:
+      account: codex-main
+      model: gpt-6-sol
+      effort: high
+  liveops:
+    mode: phase
+    fromPhase: 5
+    account: antigravity-main
+    model: gemini-4-hydrogen-high
+    effort: medium
+    fallback:
+      account: codex-main
+      model: gpt-6-sol
+      effort: high
+  chief-of-staff:
+    mode: deferred
+    fromPhase: 1
+    account: antigravity-main
+    model: gemini-4-hydrogen-high
+    effort: medium
+    fallback:
+      account: codex-main
+      model: gpt-6-sol
+      effort: high
+  agent-ops:
+    mode: deferred
+    fromPhase: 1
+    account: antigravity-main
+    model: gemini-4-hydrogen-high
+    effort: medium
+    fallback:
+      account: codex-main
+      model: gpt-6-sol
+      effort: high
+  finance:
+    mode: deferred
+    fromPhase: 1
+    account: antigravity-main
+    model: gemini-4-hydrogen-high
+    effort: medium
+    fallback:
+      account: codex-main
+      model: gpt-6-sol
+      effort: high

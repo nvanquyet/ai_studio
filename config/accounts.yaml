@@ -1,11 +1,13 @@
 # Account registry: EVERY login or key an agent can use is listed here, by name. Nothing runs on an unlisted account.
 # Never put a key or a password in this file. Manage it in the console: Accounts & API keys tab (Add, Log in, Edit, Rename, Delete).
 #
-# There are exactly two modes:
+# Supported account types
 #   subscription  an ACCOUNT you sign in to once; the CLI saves the session in `home` (a folder on this PC)
 #   api_key       an API KEY; `secretRef` is the name of the Paperclip secret that holds it (encrypted, never in files)
 #
-# Departments name a default account (studio.yaml). A project can switch accounts (config/projects/<id>.yaml -> accounts:):
+#   none          Antigravity uses its own signed-in CLI session
+#
+# Set routes in the project workspace. The older accounts map remains readable.
 #   accounts: { claude: <account-id> }                         every Claude department of that project
 #   accounts: { "claude:claude-opus-5-5": <api-key-account> }  only that model (for example an API key)
 #   accounts: { engineering: <account-id> }                    one department
@@ -28,21 +30,4 @@ accounts:
   antigravity-main:
     provider: antigravity
     kind: none
-    label: "Antigravity login of this PC (agy), independent reviewer"
-
-  # Gemini CLI cannot sign in with a personal Google account any more (Google: "migrate to Antigravity"). Needs a Gemini API key to be usable.
-  gemini-main:
-    provider: google
-    kind: subscription
-    label: "Gemini CLI (personal Google sign-in no longer works: use an API key)"
-    home: ${DATA}\accounts\gemini-main
-  hermes-main:
-    provider: nous
-    kind: subscription
-    label: "Hermes profile (not signed in yet)"
-    home: ${DATA}\accounts\hermes-main
-
-  local-tools:
-    provider: local
-    kind: none
-    label: "Local tools, no model account"
+    label: "Antigravity CLI session on this PC"

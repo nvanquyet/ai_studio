@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
-import { providerOf, type AdapterType, type DepartmentConfig, type ProjectConfig, type StudioConfig } from './config.js';
+import { routeSchema, type Route, type Target, providerOf, type AdapterType, type DepartmentConfig, type ProjectConfig, type StudioConfig } from './config.js';
 
 /**
  * Accounts: who an agent logs in as. There are exactly two modes:
@@ -97,6 +97,11 @@ export interface ResolvedAccount { id: string; account: Account; source: Account
  * Returns null when the account id does not exist (validateAccounts reports that).
  */
 export function resolveAccount(studio: StudioConfig, cfg: AccountsConfig, project: ProjectConfig, dept: DepartmentConfig): ResolvedAccount | null {
+  const override = project.routes?.[dept.id];
+  if (override) {
+    const account = cfg.accounts[override.account];
+    return account ? { id: override.account, account, source: 'department', override: dept.id } : null;
+  }
   const provider = providerOf(studio, dept);
   const tries: { key: string | null; source: AccountSource }[] = [
     { key: dept.id, source: 'department' },
@@ -111,12 +116,57 @@ export function resolveAccount(studio: StudioConfig, cfg: AccountsConfig, projec
   return account ? { id: dept.account, account, source: 'default', override: null } : null;
 }
 
+export const adapters: Record<string, AdapterType> = {
+  openai: 'codex_local', claude: 'claude_local', antigravity: 'process', google: 'gemini_local', nous: 'hermes_local',
+};
+
+export type ModelOption = { id: string; label: string; efforts: string[]; aliases?: string[] };
+export type ModelCatalog = {
+  source: 'cli' | 'cache' | 'configured' | 'signed-out' | 'unavailable';
+  checkedAt?: string; models: ModelOption[];
+};
+export type Catalogs = Record<string, ModelCatalog>;
+
+export function modelChoices(studio: StudioConfig, a: Account): string[] {
+  const catalog = studio.models?.[a.provider] ?? [];
+  return a.models.length ? a.models : catalog;
+}
+
+export function routesFor(studio: StudioConfig, accounts: AccountsConfig, p: ProjectConfig): Record<string, Route> {
+  const routes: Record<string, Route> = {};
+  if (studio.cto) routes.cto = p.routes?.cto ?? studio.cto;
+  for (const d of studio.departments) {
+    if (p.routes?.[d.id]) { routes[d.id] = p.routes[d.id]!; continue; }
+    const r = resolveAccount(studio, accounts, p, d);
+    if (!r || !d.model) continue;
+    const phase = studio.phaseStart?.[d.id];
+    const fallback = studio.fallbacks?.[r.account.provider];
+    routes[d.id] = routeSchema.parse({
+      account: r.id, model: d.model, effort: studio.efforts?.[r.account.provider]?.includes('medium') ? 'medium' : undefined,
+      mode: !(studio.profiles[p.profile] ?? []).includes(d.id) ? 'deferred' : phase ? 'phase' : 'active',
+      fromPhase: phase, fallback: fallback?.account !== r.id ? fallback : null,
+    });
+  }
+  return routes;
+}
+
+export function isActive(route: Route, phase: number): boolean {
+  return route.mode === 'active' || (route.mode === 'phase' && phase >= route.fromPhase);
+}
+
+export function routedDepartment(d: DepartmentConfig, target: Target, accounts: AccountsConfig): DepartmentConfig {
+  const provider = accounts.accounts[target.account]!.provider;
+  const adapter = adapters[provider];
+  if (!adapter) throw new Error('Unsupported adapter for ' + provider);
+  return { ...d, provider, adapter, process: adapter === d.adapter ? d.process : undefined, model: target.model, account: target.account };
+}
+
 export interface AccountIssue { where: string; message: string }
 
 /**
  * Every rule that needs more than one file. Returns all problems.
  */
-export function validateAccounts(studio: StudioConfig, cfg: AccountsConfig, projects: readonly ProjectConfig[], _homeDir?: string): AccountIssue[] {
+export function validateAccounts(studio: StudioConfig, cfg: AccountsConfig, projects: readonly ProjectConfig[], _homeDir?: string, options?: { persisted?: boolean; catalogs?: Catalogs; changed?: { project: string; roles: string[] } }): AccountIssue[] {
   const issues: AccountIssue[] = [];
   const add = (where: string, message: string) => issues.push({ where, message });
   const norm = (p: string) => path.win32.normalize(p).toLowerCase().replace(/[\\/]+$/, '');
@@ -141,7 +191,40 @@ export function validateAccounts(studio: StudioConfig, cfg: AccountsConfig, proj
     if (prov && a.provider !== prov) add(`departments.${d.id}`, `account "${d.account}" is for provider "${a.provider}" but adapter ${d.adapter} is provider "${prov}"`);
   }
 
+  const checkTarget = (where: string, t: Target, project?: string, role?: string) => {
+    const a = cfg.accounts[t.account];
+    if (!a) return add(where, 'unknown account ' + t.account);
+    // An offline restart must still load a previously saved model. Fresh edits are checked against
+    // the selected login's catalog, including the effort list of this specific model.
+    const editing = !!project && options?.changed?.project === project && options.changed.roles.includes(role!);
+    const choices = editing ? options?.catalogs?.[t.account]?.models : undefined;
+    const selected = choices?.find((m) => m.id === t.model || m.aliases?.includes(t.model));
+    const stored = project && options?.persisted && !editing;
+    const allowed = !a.models.length || a.models.includes(t.model) || !!selected && a.models.includes(selected.id);
+    if (!adapters[a.provider] || !allowed || (!stored && (choices ? !selected : !modelChoices(studio, a).includes(t.model)))) {
+      add(where, 'unsupported model ' + t.model + ' for ' + t.account);
+    }
+    if (!stored && t.effort && !(selected?.efforts ?? studio.efforts?.[a.provider])?.includes(t.effort)) add(where, 'unsupported effort ' + t.effort + ' for ' + t.model);
+    if ((a.kind === 'none') !== (a.provider === 'antigravity')) add(where, 'incompatible account kind');
+  };
+  if (studio.cto) {
+    checkTarget('cto', studio.cto);
+    if (studio.cto.fallback) checkTarget('cto fallback', studio.cto.fallback);
+  }
+  for (const [provider, target] of Object.entries(studio.fallbacks ?? {})) checkTarget('fallback ' + provider, target);
   for (const p of projects) {
+    for (const [key, route] of Object.entries(p.routes ?? {})) {
+      const where = 'project ' + p.id + '.routes.' + key;
+      if (!depts.has(key) && !(studio.cto && key === 'cto')) add(where, 'unknown role');
+      checkTarget(where, route, p.id, key);
+      if (['cto', 'cross-review'].includes(key) && [route, route.fallback].some((t) => t && cfg.accounts[t.account]?.kind === 'api_key')) {
+        add(where, 'Local CTO and review decisions require a signed-in CLI');
+      }
+      if (route.fallback) {
+        checkTarget(where, route.fallback, p.id, key);
+        if (route.account === route.fallback.account) add(where, 'choose a different fallback account');
+      }
+    }
     for (const [key, id] of Object.entries(p.accounts)) {
       const where = `project ${p.id}.accounts.${key}`;
       const [provPart] = key.split(':');
@@ -154,6 +237,7 @@ export function validateAccounts(studio: StudioConfig, cfg: AccountsConfig, proj
     }
     const inProfile = studio.profiles[p.profile] ?? [];
     for (const d of studio.departments.filter((x) => inProfile.includes(x.id))) {
+      if (p.routes?.[d.id]) continue;
       const r = resolveAccount(studio, cfg, p, d);
       if (!r) continue; // reported above
       const where = `project ${p.id}, department ${d.id}`;

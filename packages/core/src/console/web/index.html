@@ -11,12 +11,11 @@
 <body>
 <div id="app">
   <aside id="sidebar">
-    <div class="brand"><span class="logo"></span><div><b id="company">AI Studio</b><div class="sub">Game studio control</div></div></div>
-    <button id="projectBtn" class="projectbtn" title="Switch project"><span class="pdot"></span><span class="ptext"><b id="pname">No project</b><small id="pmeta"></small></span><span class="caret">&#9662;</span></button>
-    <div id="projectMenu" class="menu" hidden></div>
+    <div class="brand"><span class="logo"></span><div><b id="company">AI Studio</b><div class="sub">Client workspace</div></div></div>
     <nav id="nav">
       <div class="group">Project</div>
       <a data-tab="dashboard">Overview</a>
+      <a data-tab="brief">Brief &amp; references</a>
       <a data-tab="graph">Studio view <span class="beta">2D · 2.5D · 3D</span></a>
       <a data-tab="tasks">Tasks</a>
       <a data-tab="approvals">Approvals <span id="navCards" class="badge" hidden></span></a>
@@ -25,7 +24,7 @@
       <a data-tab="report">Change report</a>
       <a data-tab="routines">Routines</a>
       <div class="group">Company</div>
-      <a data-tab="accounts">Accounts &amp; API keys</a>
+      <a data-tab="accounts">Accounts &amp; models</a>
       <a data-tab="usage">Usage &amp; budget</a>
       <a data-tab="skills">Skills</a>
       <a data-tab="security">Security</a>
@@ -40,12 +39,15 @@
   </aside>
   <div id="content">
     <header id="top">
+      <div class="projectPicker">    <button id="projectBtn" class="projectbtn" title="Switch project"><span class="pdot"></span><span class="ptext"><b id="pname">No project</b><small id="pmeta"></small></span><span class="caret">&#9662;</span></button>
+    <div id="projectMenu" class="menu" hidden></div>
+</div>
       <div class="crumbs"><span id="crumbProject"></span><span class="sep">/</span><b id="crumbPage"></b></div>
       <div id="modes" class="seg" title="Graph view mode"><span class="seglabel">View</span>
         <button data-mode="2d">2D</button><button data-mode="25d" class="on">2.5D</button><button data-mode="3d">3D</button>
       </div>
       <div id="chips"></div>
-      <button class="primary" id="newTask">+ New task</button>
+      <button class="primary" id="messageCto">Message CTO</button>
     </header>
     <div id="banner" hidden></div>
     <main>
@@ -64,6 +66,7 @@
         </aside>
       </section>
       <section id="tab-approvals" class="tab"></section>
+      <section id="tab-brief" class="tab"></section>
       <section id="tab-dashboard" class="tab"></section>
       <section id="tab-tasks" class="tab"></section>
       <section id="tab-forecast" class="tab"></section>

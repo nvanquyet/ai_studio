@@ -1,4 +1,5 @@
 // Pages: New project wizard, Usage & budget, Users & access.
+import { upload } from './workspace.js';
 import { h, clear, get, post, toast } from './dom.js';
 
 const usd = (n) => '$' + (n ?? 0).toFixed(n >= 100 ? 0 : 2);
@@ -14,7 +15,7 @@ export async function renderNewProject(el, { onCreated }) {
   clear(el).append(h('p', { class: 'muted' }, 'Loading...'));
   let cat;
   try { cat = await get('/studio-api/engines'); } catch (e) { return clear(el).append(h('p', { class: 'muted' }, 'Could not load: ' + e.message)); }
-  const s = { mode: 'create', step: 0, name: '', id: '', idTouched: false, brief: '', engine: 'unity', version: '', mcp: new Set(), customMcp: [], test: '', testTouched: false, gddText: '', gddName: '', profile: 'lean', root: 'projects',
+  const s = { mode: 'create', step: 0, name: '', id: '', idTouched: false, brief: '', engine: 'unity', version: '', mcp: new Set(), customMcp: [], test: '', testTouched: false, gddText: '', gddName: '', reference: '', profile: 'production', root: 'projects',
     repo: '', access: 'write', insp: null };
   const eng = () => cat.engines.find((e) => e.id === s.engine);
   const STEPS = ['Basics', 'Engine & tools', 'Design docs', 'Review'];
@@ -87,7 +88,7 @@ export async function renderNewProject(el, { onCreated }) {
     const root = h('select', {}, Object.entries(cat.roots ?? { projects: '' }).map(([k, v]) => h('option', { value: k, selected: k === s.root }, `${k}  (${v})`)));
     root.addEventListener('change', () => { s.root = root.value; });
     return h('div', {}, field('Project name', name), field('Project id', id, 'Lowercase letters, digits and dashes, starting with a letter. Becomes the repo folder name.'),
-      field('Create the repo under', root, 'projects = the studio\'s own projects folder; other entries are workspace roots of this PC (data/roots.yaml).'), field('Brief (optional)', brief),
+      field('Create the repo under', root, 'projects = the studio\'s own projects folder; other entries are workspace roots of this PC (data/roots.yaml).'), field('Master Prompt', brief), field('Upload Master Prompt', upload(brief, (text) => { s.brief = text; })),
       nav(() => { if (!s.name.trim() || !ID_RE.test(s.id)) return toast('Give a name and a valid id (2-32 chars: a-z, 0-9, dash; starts with a letter).', true); s.step = 1; draw(); }));
   }
 
@@ -113,13 +114,16 @@ export async function renderNewProject(el, { onCreated }) {
   }
 
   function docs() {
+    const ref = h('textarea', { placeholder: 'Reference notes and links' });
+    ref.value = s.reference;
+    ref.oninput = () => { s.reference = ref.value; };
     const ta = h('textarea', { placeholder: 'Paste your game design document here (markdown or plain text), or load a file.' }); ta.value = s.gddText;
     ta.addEventListener('input', () => { s.gddText = ta.value; });
     const file = h('input', { type: 'file', accept: '.md,.txt,.markdown' });
     file.addEventListener('change', async () => { const f = file.files[0]; if (!f) return; if (f.size > 900_000) return toast('File too big (max 900 KB).', true); s.gddText = await f.text(); s.gddName = f.name; ta.value = s.gddText; toast(`Loaded ${f.name}`); });
     const prof = h('select', {}, cat.profiles.map((p) => h('option', { value: p, selected: p === s.profile }, p))); prof.addEventListener('change', () => { s.profile = prof.value; });
-    return h('div', {}, h('h3', {}, 'Game design document'), h('p', { class: 'muted small' }, 'Saved as design/gdd/00-imported.md in the project. Changing it later needs your approval. You can skip it and write the GDD with the Design department.'),
-      field('Load a file', file), field('...or paste', ta),
+    return h('div', {}, h('h3', {}, 'Game design document'), h('p', { class: 'muted small' }, 'Saved as design/gdd/00-imported.md in the project. Update it anytime in Brief & references.'),
+      field('Load a file', file), field('...or paste', ta),field('References', ref),field('Load reference file', upload(ref, (text) => { s.reference = text; })),
       field('Departments to staff', prof, 'lean = core team, standard = adds 3D, animation, audio, finance, full = every department. Change later.'),
       nav(() => { s.step = 3; draw(); }));
   }
@@ -132,7 +136,7 @@ export async function renderNewProject(el, { onCreated }) {
     btn.addEventListener('click', async () => {
       btn.disabled = true; btn.textContent = 'Creating...';
       try {
-        const r = await post('/studio-api/projects/create', { id: s.id, name: s.name.trim(), engine: s.engine, engineVersion: s.version, profile: s.profile, brief: s.brief, gddText: s.gddText, gddName: s.gddName, mcp, testCommand: s.test, ...(s.root !== 'projects' ? { root: s.root } : {}) });
+        const r = await post('/studio-api/projects/create', { id: s.id, name: s.name.trim(), engine: s.engine, engineVersion: s.version, profile: s.profile, brief: s.brief, reference: s.reference, gddText: s.gddText, gddName: s.gddName, mcp, testCommand: s.test, ...(s.root !== 'projects' ? { root: s.root } : {}) });
         toast('Project created'); onCreated(r);
       } catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = 'Create project'; }
     });
@@ -144,9 +148,9 @@ export async function renderNewProject(el, { onCreated }) {
 }
 
 // ================================================================ Usage & budget
-export async function renderUsage(el) {
+export async function renderUsage(el, project) {
   clear(el).append(h('p', { class: 'muted' }, 'Loading...'));
-  let u; try { u = await get('/studio-api/usage'); } catch (e) { return clear(el).append(h('p', { class: 'muted' }, 'Could not load: ' + e.message)); }
+  let u; try { u = await get('/studio-api/usage?project=' + encodeURIComponent(project)); } catch (e) { return clear(el).append(h('p', { class: 'muted' }, 'Could not load: ' + e.message)); }
   clear(el);
   const totalTokens = u.accounts.reduce((a, x) => a + x.tokens, 0);
   const spend = u.accounts.reduce((a, x) => a + x.costUsd, 0);
@@ -157,14 +161,14 @@ export async function renderUsage(el) {
     h('div', { class: 'kpi' }, h('small', {}, 'Subscription runs'), h('b', {}, String(u.accounts.reduce((a, x) => a + x.subRuns, 0))), h('span', {}, 'use plan quota, no per-token money')),
     h('div', { class: 'kpi' }, h('small', {}, 'API runs'), h('b', {}, String(u.accounts.reduce((a, x) => a + x.apiRuns, 0))), h('span', {}, 'billed per token'))));
   el.append(h('div', { class: 'panel' }, h('h3', {}, 'By account'), h('table', {}, h('thead', {}, h('tr', {}, ['Account', 'Type', 'Tokens in / out', 'Cost', 'Runs', 'Limit (you set)', ''].map((x) => h('th', {}, x)))),
-    h('tbody', {}, u.accounts.filter((a) => a.kind !== 'none').map((a) => {
+    h('tbody', {}, u.accounts.map((a) => {
       const lim = a.limits ?? {};
       const limText = [lim.monthlyBudgetUsd ? usd(lim.monthlyBudgetUsd) + '/mo' : null, lim.monthlyTokens ? num(lim.monthlyTokens) + ' tokens/mo' : null, lim.runsPerDay ? lim.runsPerDay + ' runs/day' : null, lim.maxParallel ? lim.maxParallel + ' parallel' : null].filter(Boolean).join(', ');
       const pct = a.percentBudget ?? a.percentTokens;
       return h('tr', {}, h('td', {}, h('b', {}, a.id), h('div', { class: 'small muted' }, a.label)), h('td', {}, h('span', { class: 'tag' }, a.kind === 'api_key' ? 'API KEY' : 'ACCOUNT')),
         h('td', {}, `${num(a.tokensIn)} / ${num(a.tokensOut)}`), h('td', {}, a.kind === 'api_key' ? usd(a.costUsd) : 'plan quota'), h('td', {}, `${a.apiRuns + a.subRuns}`),
         h('td', {}, limText || h('span', { class: 'muted' }, 'none set'), pct != null ? bar(pct) : null),
-        h('td', {}, h('button', { onclick: () => editLimits(a, () => renderUsage(el)) }, 'Set limits')));
+        h('td', {}, h('button', { onclick: () => editLimits(a, () => renderUsage(el, project)) }, 'Set limits')));
     })))));
   el.append(h('div', { class: 'panel' }, h('h3', {}, 'By project'), h('table', {}, h('thead', {}, h('tr', {}, ['Project', 'Tokens', 'Cost (API)', 'Runs', 'Agents billed'].map((x) => h('th', {}, x)))),
     h('tbody', {}, u.projects.map((p) => h('tr', {}, h('td', {}, h('b', {}, p.name)), h('td', {}, num(p.tokens)), h('td', {}, usd(p.costUsd)), h('td', {}, String(p.apiRuns + p.subRuns)), h('td', {}, String(p.agents))))))));
@@ -181,7 +185,7 @@ function editLimits(a, done) {
       const limits = {}; for (const f of fs) if (f.i.value !== '' && Number(f.i.value) > 0) limits[f.key] = Number(f.i.value);
       try {
         const cur = (await get('/studio-api/accounts')).accounts.find((x) => x.id === a.id);
-        const account = { provider: cur.provider, kind: cur.kind, label: cur.label, ...(cur.kind === 'subscription' ? { home: cur.where } : {}), ...(cur.kind === 'api_key' ? { secretRef: cur.secretRef } : {}), ...(Object.keys(limits).length ? { limits } : {}) };
+        const account = { models: cur.models, provider: cur.provider, kind: cur.kind, label: cur.label, ...(cur.kind === 'subscription' ? { home: cur.where } : {}), ...(cur.kind === 'api_key' ? { secretRef: cur.secretRef } : {}), ...(Object.keys(limits).length ? { limits } : {}) };
         await post('/studio-api/config', { edit: { op: 'account-upsert', id: a.id, account } }); toast('Limits saved'); box.remove(); done();
       } catch (e) { toast(e.message, true); }
     } }, 'Save')));

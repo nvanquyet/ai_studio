@@ -1,18 +1,17 @@
 # AI Studio
 
-A self-hosted "AI game company": departments of AI agents (Manager, Design, Engineering, QA,
-2D/3D/Animation, Security, DevOps, ...) coordinated by [Paperclip](https://github.com/paperclipai/paperclip),
-with CTO approval gates for big decisions, cross-department review, scheduled management routines,
-and a live console (graph in 2D / 2.5D / 3D) where you approve cards and manage accounts.
+AI Studio runs a local game production team with Paperclip. The Client supplies a brief, GDD and priorities. The CTO Agent plans five phases, assigns work and decides protected changes after QA and independent review.
+
+**[Client workspace guide](docs/CLIENT-FLOW.md)** covers Start, Pause, account routing and the isolated project copy. Each writable project runs its own dispatcher in `../projects/_flows/<id>/`.
 
 ## Start here (operator guide)
 | I want to... | Read / run |
 |---|---|
 | **Start everything (Windows, only Node 24+ needed)** | double-click `start-studio.cmd`, then open http://127.0.0.1:3200/studio/ and create the owner account |
-| See the company live, approve CTO cards, manage accounts | `pnpm console -- --open` -- [docs/CONSOLE.md](docs/CONSOLE.md) |
+| Track one project, contact the CTO and manage accounts | `pnpm console -- --open` -- [docs/CONSOLE.md](docs/CONSOLE.md) |
 | Choose which login or API key each project / model uses | [docs/ACCOUNTS.md](docs/ACCOUNTS.md), `pnpm accounts list` |
 | Put a team on a game I already have (anywhere on this PC) | console > New project > **Attach an existing folder** -- [docs/PROJECTS.md](docs/PROJECTS.md) |
-| Understand how an L2 decision reaches me | [docs/APPROVALS.md](docs/APPROVALS.md) |
+| Understand internal L2 review and Client decisions | [docs/APPROVALS.md](docs/APPROVALS.md) |
 | Schedule standup / weekly report / security scan ... | [docs/ROUTINES.md](docs/ROUTINES.md), `pnpm seed-routines` |
 | Extend the system (modules, extension points, tests) | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | Back up / restore, host jobs | `scripts/host-jobs.ps1`, `pnpm backup`, `pnpm restore` |
@@ -39,7 +38,7 @@ pnpm validate-config                    accounts, projects, routines, profiles
 pnpm seed -- --project demo             create/update the project's agents
 pnpm setup-project -- --project demo    Paperclip project + git worktrees
 pnpm intake ...                         turn a request into issues (levels, reviewers, worktrees)
-pnpm merge -- --project demo --issue AIG-1 [--apply]   gate: QA + review + CTO card -> merge
+pnpm merge -- --project demo --issue AIG-1 [--apply]   legacy gate inspection, L2 handled in the project copy
 pnpm seed-routines -- --project demo    scheduled routines (created paused)
 pnpm console                            live console on http://127.0.0.1:3200
 pnpm accounts list | matrix | login <id>
@@ -48,11 +47,11 @@ pnpm accounts list | matrix | login <id>
 ## Hard rules
 1. Agents only work inside a project repo that is below a declared root (`../projects` or `data/roots.yaml`), never inside or above
    the studio, its data or `../vendor`. Folders in `readOnlyReferences` (e.g. `002_Gem_Dig`) can only be attached `access: read-only`.
-   The studio never runs `git init` or writes files in an attached repo.
+   Attaching a repo leaves its files untouched. Starting a writable project enables backlog commits and reviewed merges.
 2. No secrets in files or git. API keys go in Paperclip secrets (encrypted at rest).
 3. Subscription logins are for personal use of the unmodified official CLIs only.
 4. PowerShell scripts must stay ASCII-only (Windows PowerShell 5.1 reads BOM-less UTF-8 as ANSI).
-5. Nothing is committed by agents without the CTO asking; commits carry no AI attribution lines.
+5. Workers commit in their assigned worktrees. Only the project dispatcher integrates reviewed commits into the configured base branch.
 
 ## Quick check
 ```

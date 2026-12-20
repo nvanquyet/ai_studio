@@ -5,7 +5,7 @@ export type GitRunner = (cwd: string, args: readonly string[]) => string;
 
 // GIT_OPTIONAL_LOCKS=0: `git status` must not refresh .git/index, so looking at an attached (maybe production) repo never writes into it.
 export const realGit: GitRunner = (cwd, args) =>
-  execFileSync('git', [...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }).replace(/\r?\n$/, '');
+  execFileSync('git', [...args], { cwd, windowsHide: true, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }).replace(/\r?\n$/, '');
 
 /** Files the agent runtimes drop into a worktree. Never part of a task's change: excluded from the diff and from the commit. */
 export const RUNTIME_ARTIFACTS = ['**/.claude/settings.local.json', '.paperclip/**', '.codex/**', '.paperclip-*'] as const;

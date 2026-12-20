@@ -99,7 +99,7 @@ export function buildSnapshot(i: SnapshotInput): Snapshot {
   const edges: GraphEdge[] = [];
   const cards = i.approvals.filter((a) => a.status === 'pending' || a.status === 'revision_requested').map((a) => toCard(a, issueIdent));
 
-  nodes.push({ id: 'cto', kind: 'cto', label: 'CTO (you)', sub: `${cards.length} waiting`, status: cards.length ? 'waiting' : 'ok', x: 0, y: 0, z: 4 });
+  nodes.push({ id: 'cto', kind: 'cto', label: 'CTO Agent', sub: `${cards.length} waiting`, status: cards.length ? 'waiting' : 'ok', x: 0, y: 0, z: 4 });
 
   const n = studio.departments.length;
   const deptPos = new Map<string, Vec3>();

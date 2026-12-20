@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
 
@@ -89,4 +89,21 @@ export function collapseVars(p: string, vars: PathVars): string {
     if ((a === b || a.startsWith(b + path.sep)) && (!best || base.length > best[1].length)) best = [k, base];
   }
   return best ? '${' + best[0] + '}' + path.normalize(p).slice(path.normalize(best[1]).length) : p;
+}
+
+/** Project-local YAML shadows a shipped example. Never write project edits into the template. */
+export function localProjectFile(vars: PathVars, id: string): string {
+  if (!ROOT_NAME.test(id)) throw Error('Invalid project id');
+  return path.join(vars.PROJECTS,'_flows',id,'config','projects',id + '.yaml');
+}
+export function projectFiles(configDir: string, vars: PathVars, readdir: (d: string) => string[]) {
+  const dir = path.join(configDir, 'projects');
+  const files = new Map(readdir(dir).filter((n) => n.endsWith('.yaml')).map((n) => [n,path.join(dir,n)]));
+  const flows = path.join(vars.PROJECTS,'_flows');
+  if (existsSync(flows)) for (const d of readdirSync(flows, { withFileTypes: true })) {
+    if (!d.isDirectory() || !ROOT_NAME.test(d.name)) continue;
+    const file = localProjectFile(vars,d.name);
+    if (existsSync(file)) files.set(d.name + '.yaml',file);
+  }
+  return files;
 }

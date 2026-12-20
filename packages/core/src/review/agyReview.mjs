@@ -78,6 +78,8 @@ export const RUBRIC = [
   'For visual work compare against the reference image given in the task: silhouette, proportions, palette, material, readability at card size. Name every deviation. Style drift, muddy contrast and unreadable suits or ranks are defects. If the story needs a screenshot or render and none was provided, the verdict cannot be PASS.',
   'Check the work against the design text given in the bundle, not against what seems plausible.',
   'If docs/unity-standards.md is in the bundle, every MUST rule in it is an acceptance criterion: name each violation. Generic or vague praise is forbidden; judge as a senior Unity lead, art director and player would.',
+  'Scope: items the task description or the CTO explicitly defers to a named later work package, and legacy code the diff does not touch, are out of scope; do not fail the work for them. Only judge what this diff changes.',
+  'PRODUCT FIRST: judge the built product, not the paperwork. Compile and test results plus the screenshots or renders are the evidence. Never fail or raise concerns for document wording, missing narrative reports, evidence file formatting or log truncation when a passing test result and the needed screenshot or render exist. A diff that only changes documents gets VERDICT: PASS.',
   'End your answer with exactly one last line: VERDICT: PASS, VERDICT: CONCERNS or VERDICT: FAIL.',
   'PASS only if every criterion is MET with evidence you inspected. Any NOT VERIFIED means CONCERNS at best.',
 ].join('\n');

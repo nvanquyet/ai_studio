@@ -10,10 +10,11 @@ import { projectGuard } from '../pathGuard.js';
 import { loadConfig } from '../loader.js';
 import { PaperclipClient } from '../paperclip/client.js';
 import { seedCompany } from '../seed/apply.js';
+import { modelCatalogReader } from '../console/modelCatalog.js';
 import { startConsole } from '../console/server.js';
 
 // Usage: tsx src/cli/console.ts [--port 3200] [--no-auth (dev/screenshots only)] [--open] [--base http://127.0.0.1:3100/api]
-// The studio console: live company graph (2D / 2.5D / 3D), CTO approval cards you can decide in place, accounts and API keys,
+// The studio console: live company graph (2D / 2.5D / 3D), Client decisions and CTO messages, accounts and API keys,
 // routines. Binds to 127.0.0.1 only. Stop it with Ctrl+C.
 const args = process.argv.slice(2);
 const flag = (n: string) => args.includes(`--${n}`);
@@ -30,6 +31,7 @@ for (const l of studioData.migrated) console.log('data: ' + l);
 
 const handle = await startConsole({
   api, configDir, homeDir, ...(flag('no-auth') ? {} : { dataDir: studioData.vars.DATA }), paperclipOrigin: (val('base') ?? 'http://127.0.0.1:3100/api').replace(/\/api\/?$/, ''),
+  modelCatalogs: modelCatalogReader(studioData.vars.DATA),
   loginStates: async (secretNames) => {
     const { accounts } = loadConfig(configDir, (d) => readdirSync(d), homeDir);
     const out: Record<string, LoginState> = {};

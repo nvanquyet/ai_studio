@@ -4,7 +4,7 @@ import { stringify } from 'yaml';
 import { projectSchema, type ProjectConfig, type StudioConfig } from '../config.js';
 import { isClean, realGit } from '../gate/git.js';
 import { checkProject, isInside } from '../pathGuard.js';
-import { collapseVars, expandVars, ROOT_NAME, type PathVars } from '../paths.js';
+import { localProjectFile, collapseVars, expandVars, ROOT_NAME, type PathVars } from '../paths.js';
 
 /** What the "New project" wizard offers per engine. Versions are suggestions; the owner can type any. */
 export interface EngineInfo {
@@ -33,7 +33,7 @@ export const ENGINES: EngineInfo[] = [
 ];
 
 export interface NewProjectSpec {
-  id: string; name: string; engine: string; engineVersion?: string; profile: string; brief?: string;
+  id: string; name: string; engine: string; engineVersion?: string; profile: string; brief?: string; reference?: string;
   /** pasted game design text, or the content of a file the owner picked; saved as design/gdd/00-imported.md */
   gddText?: string; gddName?: string;
   mcp: { name: string; url?: string; command?: string; args?: string[] }[];
@@ -67,13 +67,13 @@ export function createProjectFiles(spec: NewProjectSpec, o: ProjectFilesContext)
   if (!spec.name.trim()) throw new Error('Project name is required.');
   const eng = ENGINES.find((e) => e.id === spec.engine);
   if (!eng) throw new Error(`Unknown engine "${spec.engine}".`);
-  const configFile = path.join(o.configDir, 'projects', `${spec.id}.yaml`);
-  if (existsSync(configFile)) throw new Error(`Project "${spec.id}" already exists.`);
+  const configFile = localProjectFile(o.vars, spec.id);
+  if (existsSync(path.join(o.configDir,'projects',spec.id + '.yaml')) || existsSync(configFile)) throw new Error(`Project "${spec.id}" already exists.`);
   const parent = spec.root ? o.vars.roots[spec.root] : o.vars.PROJECTS;
   if (!parent) throw new Error(`Unknown workspace root "${spec.root}".`);
   const repo = path.join(parent, spec.id);
   assertProjectPaths(projectSchema.parse({ version: 1, id: spec.id, name: spec.name, repo, engine: spec.engine, test: { command: 'x' } }), o);
-  if (existsSync(repo) && existsSync(path.join(repo, '.git'))) throw new Error(`Folder ${repo} already holds a git repo: use "Attach existing repo" instead.`);
+  if (existsSync(repo) && readdirSync(repo).length) throw new Error(`Folder ${repo} already holds a git repo: use "Attach existing repo" instead.`);
   const lines: string[] = [];
   const ver = spec.engineVersion?.trim() || eng.versions[0] || '';
   const test = spec.testCommand?.trim() || eng.testCommand(ver);
@@ -86,7 +86,7 @@ Engine: ${eng.label}${ver ? ' ' + ver : ''}. Code root: \`${eng.codeRoot}\`. Tes
 
 ## Read first
 - docs/GAME.md (handoff: what this game is, links to every doc)
-- design/gdd/ (game design documents; do not edit without a CTO approval)
+- design/gdd/ (game design documents; edits are reviewed by the CTO Agent)
 - docs/architecture/ (decisions)
 - production/session-state/active.md (checkpoint: read it first after a restart)
 
@@ -97,6 +97,8 @@ Engine: ${eng.label}${ver ? ' ' + ver : ''}. Code root: \`${eng.codeRoot}\`. Tes
 - Test command: \`${test}\`
 ${spec.mcp.length ? '\n## MCP\n' + spec.mcp.map((m) => `- ${m.name}${m.url ? ' ' + m.url : ''} (see .mcp.json)`).join('\n') + '\n' : ''}`;
   w('CLAUDE.md', claude); w('AGENTS.md', claude);
+  if (spec.brief?.trim()) w('design/MASTER_BRIEF.md', spec.brief);
+  if (spec.reference?.trim()) w('design/REFERENCE.md', spec.reference);
   w('docs/GAME.md', `# ${spec.name}: handoff\n\n${spec.brief?.trim() || '_Write the one-page brief here._'}\n\n## Documents\n- design/gdd/\n- docs/architecture/\n- production/\n`);
   w('design/gdd/README.md', `# Game design documents\n\nOne file per mechanic. Changing anything here is an L2 decision (CTO approval).\n`);
   if (spec.gddText?.trim()) { w('design/gdd/00-imported.md', `<!-- imported${spec.gddName ? ' from ' + spec.gddName : ''} -->\n\n${spec.gddText.trim()}\n`); lines.push('GDD imported to design/gdd/00-imported.md'); }
@@ -116,10 +118,11 @@ ${spec.mcp.length ? '\n## MCP\n' + spec.mcp.map((m) => `- ${m.name}${m.url ? ' '
   }
   const yaml = {
     version: 1, id: spec.id, name: spec.name, repo: collapseVars(repo, o.vars), mode: 'managed', engine: spec.engine, ...(ver ? { engineVersion: ver } : {}),
-    ...(spec.mcp.length ? { mcp: spec.mcp } : {}), profile: spec.profile || 'lean', build: {}, test: { command: test }, assetTools: [],
+    ...(spec.mcp.length ? { mcp: spec.mcp } : {}), profile: spec.profile || 'lean', flow: { codePaths: [eng.codeRoot + '**'], l2Paths: ['**/ProjectSettings/**'] }, build: {}, test: { command: test }, assetTools: [],
   };
-  writeFileSync(configFile, stringify(yaml));
-  lines.push(`config/projects/${spec.id}.yaml written`);
+  mkdirSync(path.dirname(configFile), { recursive: true });
+  writeFileSync(configFile, stringify(yaml), { flag: 'wx' });
+  lines.push(`${configFile} written`);
   return { configFile, repo, lines };
 }
 
@@ -238,8 +241,8 @@ export interface AttachProjectSpec {
 export function attachProject(spec: AttachProjectSpec, o: ProjectFilesContext): NewProjectResult {
   if (!SLUG.test(spec.id)) throw new Error(SLUG_MSG);
   if (!spec.name.trim()) throw new Error('Project name is required.');
-  const configFile = path.join(o.configDir, 'projects', `${spec.id}.yaml`);
-  if (existsSync(configFile)) throw new Error(`Project "${spec.id}" already exists.`);
+  const configFile = localProjectFile(o.vars, spec.id);
+  if (existsSync(path.join(o.configDir,'projects',spec.id + '.yaml')) || existsSync(configFile)) throw new Error(`Project "${spec.id}" already exists.`);
   const access = spec.access ?? 'write';
   const insp = inspectRepo(spec.repo, access, o);
   if (insp.problems.length) throw new Error(insp.problems.join(' '));
@@ -253,12 +256,13 @@ export function attachProject(spec: AttachProjectSpec, o: ProjectFilesContext): 
   const yaml = {
     version: 1, id: spec.id, name: spec.name.trim(), repo: collapseVars(insp.repo, vars), mode: 'attached', access, baseBranch: insp.branch ?? 'main',
     engine: insp.engine, ...(insp.engineVersion ? { engineVersion: insp.engineVersion } : {}),
-    ...(spec.mcp?.length ? { mcp: spec.mcp } : {}), profile: spec.profile || 'lean', build: {}, test: { command: spec.testCommand?.trim() || insp.testCommand }, assetTools: [],
+    ...(spec.mcp?.length ? { mcp: spec.mcp } : {}), profile: spec.profile || 'lean', flow: { codePaths: [(insp.engineDir ? insp.engineDir + '/' : '') + (ENGINES.find((e) => e.id === insp.engine)?.codeRoot ?? '') + '**'], l2Paths: ['**/ProjectSettings/**'] }, build: {}, test: { command: spec.testCommand?.trim() || insp.testCommand }, assetTools: [],
   };
   projectSchema.parse(expandVars(yaml, vars));
-  writeFileSync(configFile, stringify(yaml));
+  mkdirSync(path.dirname(configFile), { recursive: true });
+  writeFileSync(configFile, stringify(yaml), { flag: 'wx' });
   lines.push(`attached ${insp.repo} (${insp.engine}${insp.engineVersion ? ' ' + insp.engineVersion : ''}${insp.engineDir ? ' in ' + insp.engineDir + '/' : ''}, base branch ${yaml.baseBranch}, ${access})`);
-  lines.push(`config/projects/${spec.id}.yaml written; nothing was written into the repo`);
+  lines.push(`${configFile} written; nothing was written into the repo`);
   lines.push(...insp.notes);
   return { configFile, repo: insp.repo, lines };
 }

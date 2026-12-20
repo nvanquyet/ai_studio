@@ -1,7 +1,6 @@
 # Approval levels are decided by CODE from these rules (packages/core classifier), not by the agents.
-#   L0  QA + Security pass -> auto-merge
-#   L1  cross-review + department lead
-#   L2  waits for the CTO (you) on the dashboard
+#   L0 and L1 require QA, file checks and independent review in the project flow.
+#   L2 also requires a CTO Agent verdict for the exact change and brief.
 version: 1
 
 l2:

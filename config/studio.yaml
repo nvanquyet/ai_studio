@@ -4,7 +4,7 @@ version: 1
 
 company:
   name: AI Game Studio
-  mission: Build and ship complete games with a small team of AI departments, with the CTO deciding only the big calls.
+  mission: Build and ship complete games with a small team of AI departments, with the autonomous CTO reporting to the client.
 
 # Folders agents can learn from but never write to (a finished reference game, for example). ${PERSONAL} is the folder that holds ai-studio.
 readOnlyReferences:
@@ -13,11 +13,32 @@ readOnlyReferences:
 # Rate-limit protection: max agents running at once per provider (subscriptions hit limits fast).
 providers:
   claude: { maxConcurrent: 5, note: "Claude subscription accounts and/or API keys, listed in accounts.yaml" }
-  openai: { maxConcurrent: 3, note: "ChatGPT subscription accounts for codex and/or API keys, listed in accounts.yaml" }
+  openai: { maxConcurrent: 4, note: "ChatGPT subscription accounts for codex and/or API keys, listed in accounts.yaml" }
   google: { maxConcurrent: 2, note: "Gemini CLI. Google no longer accepts a personal sign-in there: only usable with a Gemini API key / Vertex AI" }
-  antigravity: { maxConcurrent: 1, note: "Antigravity CLI (agy), the login already on this PC. Independent reviewer only; weekly quota applies (agy usage)" }
+  antigravity: { maxConcurrent: 4, note: "Antigravity CLI (agy), the login already on this PC. Workers and independent review; weekly quota applies (agy usage)" }
   nous:   { maxConcurrent: 2, note: "Hermes agent; model is chosen inside Hermes" }
   local:  { maxConcurrent: 4, note: "process adapter: scripts, Blender headless, test runners" }
+
+# Defaults for offline configuration and API keys. The console queries each signed-in CLI for
+# its actual picker, including reasoning options, before accepting edits to either route.
+models:
+  claude: [claude-sonnet-5-5, claude-haiku-5-5, claude-opus-5-5]
+  openai: [gpt-5.6-luna]
+  antigravity: [gemini-4-hydrogen-high, gemini-4-hydrogen-medium, gemini-4-hydrogen-low, gemini-4-hydrogen-xhigh]
+efforts:
+  claude: [low, medium, high]
+  openai: [low, medium, high]
+  antigravity: [low, medium, high]
+cto:
+  account: codex-main
+  model: gpt-5.6-luna
+  effort: high
+  fallback: { account: antigravity-main, model: gemini-4-hydrogen-high, effort: medium }
+phaseStart: { security: 4, devops: 4, audio: 2, liveops: 5, marketing: 4 }
+fallbacks:
+  openai: { account: antigravity-main, model: gemini-4-hydrogen-medium, effort: medium }
+  claude: { account: codex-main, model: gpt-5.6-luna, effort: medium }
+  antigravity: { account: codex-main, model: gpt-5.6-luna, effort: medium }
 
 adapterProvider:
   claude_local: claude
@@ -31,9 +52,9 @@ adapterProvider:
 departments:
   - id: chief-of-staff
     name: Chief of Staff
-    adapter: claude_local
-    account: claude-main
-    model: claude-opus-5-5
+    adapter: codex_local
+    account: codex-main
+    model: gpt-5.6-luna
     maxConcurrent: 1
     budgetMonthlyUsd: 40
     roles:
@@ -45,9 +66,9 @@ departments:
 
   - id: pmo
     name: Project Management Office
-    adapter: claude_local
-    account: claude-main
-    model: claude-opus-5-5
+    adapter: codex_local
+    account: codex-main
+    model: gpt-5.6-luna
     maxConcurrent: 2
     budgetMonthlyUsd: 60
     roles:
@@ -80,7 +101,6 @@ departments:
     name: Engineering
     adapter: codex_local
     account: codex-main
-    # With a ChatGPT login only some models are accessible (verified 2026-12-14: gpt-5.6-luna works, gpt-6.x/gpt-5.5/5.4-mini are refused).
     model: gpt-5.6-luna
     maxConcurrent: 3
     budgetMonthlyUsd: 120
@@ -102,9 +122,6 @@ departments:
     name: Independent Review
     adapter: process
     provider: antigravity
-    process:
-      command: node
-      args: ["${STUDIO_ROOT}/packages/core/src/review/agyReview.mjs"]
     account: antigravity-main
     model: gemini-4-hydrogen-high
     maxConcurrent: 1
@@ -134,9 +151,10 @@ departments:
 
   - id: art-2d
     name: 2D Art
-    adapter: claude_local
-    account: claude-main
-    model: claude-sonnet-5-5
+    adapter: process
+    provider: antigravity
+    account: antigravity-main
+    model: gemini-4-hydrogen-medium
     maxConcurrent: 2
     budgetMonthlyUsd: 60
     roles:
@@ -149,9 +167,9 @@ departments:
 
   - id: art-3d
     name: 3D Modeling
-    adapter: claude_local
-    account: claude-main
-    model: claude-sonnet-5-5
+    adapter: codex_local
+    account: codex-main
+    model: gpt-5.6-luna
     maxConcurrent: 1
     budgetMonthlyUsd: 60
     roles:
@@ -163,9 +181,9 @@ departments:
 
   - id: animation
     name: Animation
-    adapter: claude_local
-    account: claude-main
-    model: claude-sonnet-5-5
+    adapter: codex_local
+    account: codex-main
+    model: gpt-5.6-luna
     maxConcurrent: 1
     budgetMonthlyUsd: 50
     roles:
@@ -177,9 +195,9 @@ departments:
 
   - id: tech-art
     name: Tech Art & VFX
-    adapter: claude_local
-    account: claude-main
-    model: claude-sonnet-5-5
+    adapter: codex_local
+    account: codex-main
+    model: gpt-5.6-luna
     maxConcurrent: 1
     budgetMonthlyUsd: 40
     roles:
@@ -191,8 +209,9 @@ departments:
 
   - id: audio
     name: Audio
-    adapter: hermes_local
-    account: hermes-main
+    adapter: codex_local
+    account: codex-main
+    model: gpt-5.6-luna
     maxConcurrent: 1
     budgetMonthlyUsd: 25
     roles:
@@ -205,8 +224,9 @@ departments:
 
   - id: narrative
     name: Narrative & Localization
-    adapter: gemini_local
-    account: gemini-main
+    adapter: codex_local
+    account: codex-main
+    model: gpt-5.6-luna
     maxConcurrent: 1
     budgetMonthlyUsd: 30
     roles:
@@ -222,7 +242,7 @@ departments:
     name: Security & Compliance
     adapter: claude_local
     account: claude-main
-    model: claude-opus-5-5
+    model: claude-haiku-5-5
     maxConcurrent: 1
     budgetMonthlyUsd: 40
     roles:
@@ -250,8 +270,9 @@ departments:
 
   - id: liveops
     name: Data & LiveOps
-    adapter: hermes_local
-    account: hermes-main
+    adapter: codex_local
+    account: codex-main
+    model: gpt-5.6-luna
     maxConcurrent: 1
     budgetMonthlyUsd: 25
     roles:
@@ -264,8 +285,9 @@ departments:
 
   - id: marketing
     name: Marketing & Community
-    adapter: hermes_local
-    account: hermes-main
+    adapter: codex_local
+    account: codex-main
+    model: gpt-5.6-luna
     maxConcurrent: 1
     budgetMonthlyUsd: 25
     roles:
@@ -277,9 +299,9 @@ departments:
 
   - id: agent-ops
     name: Agent Ops (HR)
-    adapter: claude_local
-    account: claude-main
-    model: claude-sonnet-5-5
+    adapter: codex_local
+    account: codex-main
+    model: gpt-5.6-luna
     maxConcurrent: 1
     budgetMonthlyUsd: 20
     roles:
@@ -291,8 +313,9 @@ departments:
 
   - id: finance
     name: Finance
-    adapter: hermes_local
-    account: hermes-main
+    adapter: codex_local
+    account: codex-main
+    model: gpt-5.6-luna
     maxConcurrent: 1
     budgetMonthlyUsd: 10
     roles:

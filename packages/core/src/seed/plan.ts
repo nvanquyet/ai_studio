@@ -1,4 +1,5 @@
-import { accountEnv, resolveAccount, type AccountsConfig } from '../accounts.js';
+import path from 'node:path';
+import { routesFor, routedDepartment, accountEnv, resolveAccount, type AccountsConfig } from '../accounts.js';
 import { departmentsForProfile, providerOf, type AdapterType, type DepartmentConfig, type ProjectConfig, type StudioConfig } from '../config.js';
 import { checkWorkingDir, type PathGuardOptions } from '../pathGuard.js';
 
@@ -77,7 +78,10 @@ const baseName = (d: DepartmentConfig, roleTitle: string) => `${d.name} / ${role
 export function planSeed(studio: StudioConfig, accounts: AccountsConfig, project: ProjectConfig, existing: ExistingState, guard: PathGuardOptions): SeedPlan {
   const problems: string[] = [];
   const warnings: string[] = [];
-  const depts = departmentsForProfile(studio, project.profile);
+  const routes = routesFor(studio, accounts, project);
+  const profile = departmentsForProfile(studio, project.profile);
+  const depts = studio.departments.filter((d) => profile.includes(d) || (routes[d.id] && routes[d.id]!.mode !== 'deferred'))
+    .map((d) => routes[d.id] ? routedDepartment(d, routes[d.id]!, accounts) : d);
 
   const guardVerdict: { ok: boolean; reason?: string } = project.access === 'read-only'
     ? { ok: false, reason: 'read-only project: it is watched from the console, no agents work on it' }
@@ -125,10 +129,21 @@ export function planSeed(studio: StudioConfig, accounts: AccountsConfig, project
 
       const adapterConfig: Record<string, unknown> = {
         cwd: project.repo,
-        timeoutSec: 900,
+        timeoutSec: 3600,
         maxTurnsPerRun: 60,
       };
       if (d.model) adapterConfig.model = d.model;
+      const effort = routes[d.id]?.effort;
+      if (effort && d.adapter === 'codex_local') adapterConfig.modelReasoningEffort = effort;
+      if (effort && d.adapter === 'claude_local') adapterConfig.effort = effort;
+      if (d.provider === 'antigravity') {
+        const dir = path.join(guard.allowedRoots[0]!, '_flows', project.id);
+        adapterConfig.command = process.execPath;
+        adapterConfig.args = [path.join(dir, 'scripts', d.id === 'cross-review' ? 'agyReview.mjs' : 'agyWorker.mjs')];
+        env = { ...env, AGY_MODEL: d.model, ...(effort ? { AGY_EFFORT: effort } : {}) };
+        delete adapterConfig.maxTurnsPerRun;
+        delete adapterConfig.model;
+      }
       // The process adapter has no model switch: the command picks it up from AGY_MODEL (see scripts/agy-review.mjs).
       if (d.adapter === 'process' && d.process) {
         adapterConfig.command = d.process.command;

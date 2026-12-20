@@ -72,9 +72,27 @@ export const providerSchema = z.object({
   note: z.string().optional(),
 });
 
+const accountId = z.string().regex(/^[a-z][a-z0-9-]{1,39}$/);
+export const effortSchema = z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+export const targetSchema = z.object({
+  account: accountId, model: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119}$/), effort: effortSchema.optional(),
+}).strict();
+export const routeSchema = targetSchema.extend({
+  mode: z.enum(['active', 'deferred', 'phase']).default('active'),
+  fromPhase: z.number().int().min(0).max(5).default(1),
+  fallback: targetSchema.nullable().optional(),
+});
+export type Target = z.infer<typeof targetSchema>;
+export type Route = z.infer<typeof routeSchema>;
+
 export const studioSchema = z
   .object({
     version: z.literal(1),
+    models: z.record(z.array(z.string().min(1))).optional(),
+    efforts: z.record(z.array(effortSchema)).optional(),
+    cto: routeSchema.optional(),
+    phaseStart: z.record(z.number().int().min(0).max(5)).optional(),
+    fallbacks: z.record(targetSchema).optional(),
     company: z.object({ name: z.string().min(1), mission: z.string().default('') }),
     /**
      * Folders agents may read about but never write to or use as a working directory (for example a finished reference game). Supports ${PERSONAL},
@@ -169,8 +187,28 @@ export const projectSchema = z
     profile: z.string().default('lean'),
     build: z.object({ command: z.string().optional() }).default({}),
     test: z.object({ command: z.string().min(1) }),
+    /** The ONE playable milestone the CTO owns: a machine-checkable playthrough plus the minimum number of retained screenshots. */
+    milestone: z.object({
+      name: z.string().min(1),
+      playthrough: z.object({ command: z.string().min(1) }).optional(),
+      shots: z.object({ dir: z.string().min(1), min: z.number().int().min(1).default(8) }).optional(),
+      everyMinutes: z.number().int().min(30).default(180),
+      maxFocus: z.number().int().min(1).max(12).default(6),
+    }).optional(),
     /** Extra tools the asset departments may call (e.g. blender, aseprite). */
     assetTools: z.array(z.string()).default([]),
-    accounts: z.record(z.string().min(1), idSchema).default({}),
+    accounts: z.record(z.string().min(1), accountId).default({}),
+    routes: z.record(idSchema, routeSchema).optional(),
+    flow: z.object({
+      codePaths: z.array(z.string()).default(['**']),
+      excludePaths: z.array(z.string()).default([]),
+      l2Paths: z.array(z.string()).optional(),
+      bannedPatterns: z.array(z.string().min(1).max(500).refine((pattern) => {
+        try { new RegExp(pattern); return true; } catch { return false; }
+      }, 'invalid banned regex')).default([]),
+      brief: z.string().default('design/MASTER_BRIEF.md'),
+      gdd: z.string().default('design/gdd/00-imported.md'),
+      reference: z.string().default('design/REFERENCE.md'),
+    }).optional(),
   });
 export type ProjectConfig = z.infer<typeof projectSchema>;

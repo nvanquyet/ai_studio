@@ -2,21 +2,29 @@
 import { h, clear, get, post, toast } from './dom.js';
 
 const STATE_TAG = { logged_in: 'ok', api_key: 'ok', not_logged_in: 'bad', no_login: 'mut', unknown: 'mut' };
-const PROVIDERS = { claude: 'Claude', openai: 'Codex / OpenAI', google: 'Gemini', nous: 'Hermes', local: 'Local tools' };
+const PROVIDERS = { antigravity: 'Antigravity', claude: 'Claude', openai: 'Codex / OpenAI', google: 'Gemini', nous: 'Hermes', local: 'Local tools' };
 const providerLabel = (p) => PROVIDERS[p] || p;
-let view = null, projectId = null, dirty = new Set(), root = null, adding = false, editing = null;
+let view = null, projectId = null, root = null, adding = false, editing = null, requestId = 0;
 
-export async function renderAccounts(el, refresh = false) {
+export async function renderAccounts(el, refresh = false, selected = projectId) {
+  projectId = selected;
   root = el;
-  if (!view || refresh) {
-    try { view = await get('/studio-api/accounts' + (refresh ? '?refresh=1' : '')); } catch (e) { clear(el).append(h('p', { class: 'muted' }, 'Could not load accounts: ' + e.message)); return; }
+  {
+    const seq = ++requestId;
+    if (el.querySelector('.routing button.primary:enabled') && refresh && !confirm('Discard pending route edits and refresh the model lists?')) return;
+    clear(el).append(h('p', { class: 'muted', role: 'status' }, 'Checking available models for each account…'));
+    try {
+      const result = await get('/studio-api/accounts' + (refresh ? '?refresh=1' : ''));
+      if (seq !== requestId) return;
+      view = result;
+    } catch (e) { if (seq === requestId) clear(el).append(h('p', { class: 'muted' }, 'Could not load accounts: ' + e.message)); return; }
   }
   if (!projectId || !view.projects.some((p) => p.id === projectId)) projectId = view.projects[0]?.id ?? null;
   draw();
 }
 
 async function edit(e, okText) {
-  try { await post('/studio-api/config', { edit: e }); dirty.add(projectId); toast(okText || 'Saved'); view = await get('/studio-api/accounts'); editing = null; adding = false; draw(); return true; }
+  try { await post('/studio-api/config', { edit: e }); toast(okText || 'Saved'); view = await get('/studio-api/accounts'); editing = null; adding = false; draw(); return true; }
   catch (err) { toast(err.message, true); return false; }
 }
 const reload = () => renderAccounts(root, true);
@@ -25,20 +33,26 @@ function draw() {
   clear(root);
   root.append(...[
     h('div', { class: 'acchead' }, h('h2', {}, 'Accounts & API keys', h('small', {}, 'every login or key the agents can use')),
-      h('button', { class: 'primary', onclick: () => { adding = !adding; draw(); } }, adding ? 'Close' : '+ Add account'), h('button', { onclick: reload }, 'Re-check logins')),
+      h('button', { class: 'primary', onclick: () => { adding = !adding; draw(); } }, adding ? 'Close' : '+ Add account'), h('button', { onclick: reload }, 'Refresh logins & models')),
     adding ? addPanel() : null,
-    h('div', { class: 'acgrid' }, view.accounts.map(card)),
-    h('details', { open: true }, h('summary', {}, 'Which account does each project use'), projectPanel()),
-    h('details', {}, h('summary', {}, 'Company default account per department'), defaultsTable()),
+    projectPanel(), h('div', { class: 'acgrid' }, view.accounts.map(card)),
   ].filter(Boolean));
 }
 
 function card(a) {
-  const type = a.kind === 'api_key' ? 'API KEY' : a.kind === 'none' ? 'NO LOGIN' : 'ACCOUNT';
+  const type = a.kind === 'api_key' ? 'API KEY' : a.kind === 'none' ? 'CLI SESSION' : 'ACCOUNT';
   const c = h('div', { class: 'acard' });
   c.append(h('div', { class: 'achead' }, h('b', {}, a.id), h('span', { class: 'tag' }, providerLabel(a.provider)), h('span', { class: 'tag mut' }, type)),
     h('div', { class: 'muted small' }, a.label),
     h('div', {}, h('span', { class: 'tag ' + (STATE_TAG[a.state.kind] || 'mut') }, a.state.text)));
+  if (a.catalog) {
+    const { source, checkedAt, models } = a.catalog;
+    const info = { cli: 'CLI model list', cache: 'Saved list · live check failed', configured: 'Configured only · API access unverified',
+      'signed-out': 'Sign in to check access', unavailable: 'Model list unavailable · refresh to retry' };
+    c.append(h('details', {}, h('summary', { class: 'small' }, models.length + ' models · ' + info[source]),
+      checkedAt && h('div', { class: 'small muted' }, new Date(checkedAt).toLocaleString()),
+      models.map((m) => h('p', { class: 'small' }, h('code', {}, m.id), ' · ', m.efforts.join(' / ') || 'Auto'))));
+  }
   // --- 1. sign in
   if (a.loginCommand) c.append(h('div', { class: 'loginbar' },
     h('button', { class: a.state.kind === 'logged_in' ? '' : 'primary', title: 'Opens a sign-in window for this account', onclick: () => startLogin(a) }, a.state.kind === 'logged_in' ? 'Switch account' : 'Log in'),
@@ -74,12 +88,13 @@ function editForm(a) {
       if (a.kind === 'subscription') account.home = a.where;
       if (a.kind === 'api_key') account.secretRef = secret.value;
       if (a.models.length) account.models = a.models;
+      if (a.limits) account.limits = a.limits;
       edit({ op: 'account-upsert', id: a.id, account }, 'Saved');
     } }, 'Save'), h('button', { onclick: () => { editing = null; draw(); } }, 'Cancel')));
 }
 
 function addPanel() {
-  const prov = h('select', {}, Object.keys(view.models).map((p) => h('option', { value: p }, providerLabel(p))));
+  const prov = h('select', {}, Object.keys(view.models).filter((p) => p !== 'antigravity').map((p) => h('option', { value: p }, providerLabel(p))));
   const mode = h('select', {}, h('option', { value: 'account' }, 'Account: sign in with a login'), h('option', { value: 'apikey' }, 'API key'));
   const session = { value: 'new' };
   const id = h('input', { placeholder: 'e.g. claude-work', style: 'width:100%' });
@@ -106,51 +121,115 @@ function addPanel() {
       } }, 'Create'))));
 }
 
-// ---------------------------------------------------------------- which account each project / department uses
-function defaultsTable() {
-  const rows = view.departments.map((d) => h('tr', {}, h('td', {}, d.name), h('td', {}, h('span', { class: 'tag' }, providerLabel(d.provider || 'local'))),
-    h('td', {}, accountSelect(d.provider, d.account, (v) => edit({ op: 'department-account', department: d.id, account: v }, `Default for ${d.name} is now ${v}`), false))));
-  return h('table', {}, h('thead', {}, h('tr', {}, ['Department', 'Provider', 'Default account'].map((x) => h('th', {}, x)))), h('tbody', {}, rows));
-}
 
-function accountSelect(provider, current, onChange, withDefault, defaultText = '(department default)') {
-  const sel = h('select', {});
-  if (withDefault) sel.append(h('option', { value: '' }, defaultText));
-  for (const a of view.accounts.filter((x) => !provider || x.provider === provider)) sel.append(h('option', { value: a.id }, `${a.id}${a.kind === 'api_key' ? ' (API key)' : ''}`));
-  sel.value = current ?? '';
-  sel.addEventListener('change', () => onChange(sel.value || null));
-  return sel;
-}
-
-function projectPanel() {
-  const proj = view.projects.find((p) => p.id === projectId);
-  const pick = h('select', {}, view.projects.map((p) => h('option', { value: p.id }, `${p.name} (${p.id})`)));
-  pick.value = projectId ?? ''; pick.addEventListener('change', () => { projectId = pick.value; draw(); });
-  if (!proj) return h('p', { class: 'muted' }, 'No projects configured.');
-  const deptProvider = new Map(view.departments.map((d) => [d.id, d.provider]));
-  const out = h('div', {}, h('div', { class: 'gatebar' }, 'Project:', pick,
-    h('button', { class: dirty.has(proj.id) ? 'primary' : '', onclick: apply, title: 'Push the accounts to this project\'s agents' }, dirty.has(proj.id) ? 'Apply changes to agents' : 'Apply to agents')));
-  const rows = proj.rows.map((r) => h('tr', {},
-    h('td', {}, r.departmentName), h('td', { class: 'small' }, `${r.adapter}${r.model ? ' / ' + r.model : ''}`),
-    h('td', {}, accountSelect(deptProvider.get(r.department), r.account, (v) => edit({ op: 'project-account', project: proj.id, key: r.department, account: v }, v ? `${r.departmentName} now uses ${v}` : 'Override removed'), false)),
-    h('td', {}, h('span', { class: 'tag ' + (r.source === 'default' ? 'mut' : 'warn') }, r.source === 'default' ? 'company default' : 'chosen for this project'))));
-  out.append(h('table', {}, h('thead', {}, h('tr', {}, ['Department', 'Adapter / model', 'Account', ''].map((x) => h('th', {}, x)))), h('tbody', {}, rows)));
-
-  const keyKind = h('select', {}, h('option', { value: 'provider' }, 'every department of a provider'), h('option', { value: 'model' }, 'one model only (e.g. an API key for Opus)'));
-  const prov = h('select', {}, Object.keys(view.models).map((p) => h('option', { value: p }, providerLabel(p))));
-  const model = h('select', {}); const acc = h('select', {});
-  const refill = () => {
-    clear(model).append(...(view.models[prov.value] || []).map((m) => h('option', { value: m }, m))); model.disabled = keyKind.value !== 'model';
-    clear(acc).append(...view.accounts.filter((a) => a.provider === prov.value).map((a) => h('option', { value: a.id }, `${a.id}${a.kind === 'api_key' ? ' (API key)' : ''}`)));
+function select(title, options, value) {
+  const el = h('select', { 'aria-label': title, title });
+  const fill = (values, current) => {
+    clear(el);
+    for (const opt of values) {
+      const [id, text] = Array.isArray(opt) ? opt : [opt, opt];
+      el.append(h('option', { value: id },text));
+    }
+    if ([...el.options].some((o) => o.value === current)) el.value = current;
+    el.disabled = !el.options.length;
   };
-  keyKind.addEventListener('change', refill); prov.addEventListener('change', refill); refill();
-  const existing = proj.overrides.length ? h('table', {}, h('tbody', {}, proj.overrides.map((o) => h('tr', {}, h('td', {}, h('code', {}, o.key)), h('td', {}, o.account), h('td', {}, h('button', { onclick: () => edit({ op: 'project-account', project: proj.id, key: o.key, account: null }, 'Override removed') }, 'Remove')))))) : null;
-  out.append(h('h3', {}, 'Switch a whole provider or one model for this project'), existing,
-    h('div', { class: 'gatebar' }, keyKind, prov, model, '→', acc, h('button', { class: 'primary', onclick: () => edit({ op: 'project-account', project: proj.id, key: keyKind.value === 'model' ? `${prov.value}:${model.value}` : prov.value, account: acc.value }, 'Saved') }, 'Use it')));
-  return out;
+  fill(options,value);
+  el.refill = fill;
+  return el;
 }
-
-async function apply() {
-  try { toast('Applying to agents...'); const r = await post('/studio-api/apply', { project: projectId }); dirty.delete(projectId); toast(r.summary); draw(); }
-  catch (e) { toast(e.message, true); }
+function projectPanel() {
+  const project = view.projects.find((p) => p.id === projectId);
+  if (!project) return h('p', {}, 'Create a project to configure a team.');
+  const rows = new Map();
+  const choices = (a) => a.catalog?.models ?? (a.models.length ? a.models : view.models[a.provider] ?? [])
+    .map((id) => ({ id, label:id, efforts: view.efforts[a.provider] ?? [] }));
+  const usable = view.accounts.filter((a) => choices(a).length && a.state.kind !== 'not_logged_in');
+  const save = h('button', { class: 'primary', disabled: true, onclick: async () => {
+    const routes = Object.fromEntries([...rows].filter(([,v]) => v.changed).map(([key, v]) => [key, v.read()]));
+    if (Object.values(routes).some((t) => !t.account || !t.model || t.fallback && !t.fallback.model)) return toast('Choose an available model for every edited route.', true);
+    save.disabled = true;
+    save.textContent = 'Applying…';
+    if (!await edit({ op: 'project-routes', project: project.id, routes }, 'Applied to ' + project.name + ' · active on the next run')) {
+      save.textContent = 'Retry apply'; save.disabled = false;
+    }
+  } }, 'Save & apply');
+  const controls = project.rows.map((r) => {
+    const allowed = usable.filter((a) => !['cto','cross-review'].includes(r.department) || a.kind !== 'api_key');
+    const ids = allowed.map((a) => a.id);
+    const title = r.departmentName + ' · ';
+    const acc = select(title + 'Account',ids,r.account);
+    const model = select(title + 'Model',[],r.model);
+    const effort = select(title + 'Effort',[],r.effort);
+    const fallback = select(title + 'Fallback',[],r.fallback?.account);
+    const backup = select(title + 'Fallback model',[],r.fallback?.model);
+    const tier = select(title + 'Fallback effort',[],r.fallback?.effort);
+    const mode = select(title + 'Activation',[['active','Active'],['deferred','Deferred'],['phase','Phase-gated']],r.mode);
+    const phase = select(title + 'From phase',[1,2,3,4,5].map((n) => [String(n),'Phase ' + n]),String(r.fromPhase));
+    const adapter = h('small', {});
+    const changed = () => { rows.get(r.department).changed = true; save.disabled = false; };
+    const missing = (el, value) => {
+      if (!value || [...el.options].some((o) => o.value === value)) return;
+      el.append(h('option', { value:'', disabled:true }, value + ' · unavailable'));
+      el.selectedIndex = el.options.length - 1;
+    };
+    missing(acc,r.account);
+    const fill = (id, m, e, wanted) => {
+      const a = allowed.find((x) => x.id === id.value);
+      const items = a ? choices(a) : [];
+      const selected = items.find((x) => x.id === wanted?.model || x.aliases?.includes(wanted?.model));
+      m.refill(items.map((x) => [x.id, x.label === x.id ? x.id : x.id + ' · ' + x.label]), selected?.id);
+      if (wanted && id.value === wanted.account && !selected) missing(m,wanted.model);
+      const effortOptions = (desired) => {
+        const levels = items.find((x) => x.id === m.value)?.efforts ?? [];
+        e.refill(levels.length ? [['','Auto'],...levels] : [['','Auto']],desired);
+        e.disabled = !levels.length;
+      };
+      effortOptions(selected && a.id === wanted?.account ? wanted.effort ?? '' : 'medium');
+      m.onchange = () => effortOptions(e.value);
+    };
+    const syncBackup = () => {
+      fill(fallback,backup,tier,r.fallback);
+      backup.hidden = tier.hidden = !fallback.value;
+    };
+    const sync = (event) => {
+      fill(acc,model,effort,r);
+      const a = allowed.find((v) => v.id === acc.value);
+      adapter.textContent = (({ claude:'claude_local', openai:'codex_local', antigravity:'antigravity' })[a?.provider] ?? 'Check login') +
+        (a?.catalog && a.catalog.source !== 'cli' ? ' · ' + a.catalog.source : '');
+      const wanted = event ? fallback.value : r.fallback?.account;
+      fallback.refill([['','No fallback'],...ids.filter((x) => x !== acc.value)],wanted);
+      if (!event && wanted && wanted !== acc.value) missing(fallback,wanted);
+      syncBackup();
+    };
+    const syncMode = () => { phase.hidden = mode.value !== 'phase'; };
+    sync(); syncMode();
+    mode.onchange = syncMode; acc.onchange = sync; fallback.onchange = syncBackup;
+    const target = (a,m,e) => ({ account: a.value, model: m.value, ...(e.value ? { effort:e.value } : {}) });
+    rows.set(r.department, { account: acc, model, changed: false, read: () => ({
+      ...target(acc,model,effort), fallback: fallback.value ? target(fallback,backup,tier) : null,
+      mode: mode.value, fromPhase: Number(phase.value),
+    }) });
+    return h('tr', { onchange: changed }, h('td', {}, h('b', {}, r.departmentName),adapter), h('td', {},acc),
+      h('td', {}, model, effort), h('td', {}, fallback,backup,tier), h('td', {},mode,phase));
+  });
+  const provider = select('Switch provider',[...new Set(usable.map((a) => a.provider))].map((p) => [p,providerLabel(p)]));
+  const account = select('Replacement account',[]);
+  const refill = () => account.refill(usable.filter((a) => a.provider === provider.value).map((a) => a.id));
+  provider.onchange = refill; refill();
+  const change = h('button', { onclick: () => {
+    for (const row of rows.values()) {
+      if (usable.find((a) => a.id === row.account.value)?.provider !== provider.value || ![...row.account.options].some((o) => o.value === account.value)) continue;
+      const current = row.model.value;
+      row.account.value = account.value;
+      row.account.dispatchEvent(new Event('change', { bubbles: true }));
+      if ([...row.model.options].some((x) => x.value === current)) {
+        row.model.value = current;
+        row.model.dispatchEvent(new Event('change', { bubbles:true }));
+      }
+    }
+  } }, 'Switch provider accounts');
+  return h('section', { class: 'routing' },
+    h('div', { class:'spread sticky' },h('div', {}, h('b', {}, project.name), h('small', {}, 'Apply to future runs. In-flight work keeps its current session.')), save),
+    h('div', { class: 'gatebar' },provider,'→',account,change),
+    h('div',{ class: 'routeTable' },h('table', {},h('thead', {},h('tr', {},['Department','Account','Model & effort','Fallback','Activation'].map((s) => h('th', {},s)))),h('tbody', {},controls))));
 }

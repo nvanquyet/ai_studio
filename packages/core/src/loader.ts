@@ -6,7 +6,7 @@ import { studioSchema, projectSchema, type StudioConfig, type ProjectConfig } fr
 import { approvalRulesSchema, type ApprovalRules } from './classifier.js';
 import { accountsSchema, validateAccounts, type AccountsConfig } from './accounts.js';
 import os from 'node:os';
-import { expandVars, pathVarsFor, type PathVars } from './paths.js';
+import { expandVars, projectFiles, pathVarsFor, type PathVars } from './paths.js';
 import { routinesSchema, validateRoutines, type RoutinesConfig } from './routines/routines.js';
 
 function formatIssues(file: string, err: { issues: { path: (string | number)[]; message: string }[] }): string {
@@ -39,18 +39,18 @@ export function loadConfig(configDir: string, readdir: (d: string) => string[], 
   const vars = pathVarsFor(configDir);
   const studio = loadYaml(path.join(configDir, 'studio.yaml'), studioSchema, vars);
   const rules = loadYaml(path.join(configDir, 'approval-rules.yaml'), approvalRulesSchema);
-  const projectsDir = path.join(configDir, 'projects');
   const projects: ProjectConfig[] = []; const projectErrors: LoadedConfig['projectErrors'] = [];
-  for (const f of readdir(projectsDir).filter((n) => n.endsWith('.yaml'))) {
-    const file = path.join(projectsDir, f); const id = f.replace(/\.yaml$/, '');
+  for (const [f, file] of projectFiles(configDir, vars, readdir)) {
+    const id = f.replace(/\.yaml$/, '');
     try {
       const p = loadYaml(file, projectSchema, vars);
+      if (id !== p.id) throw Error('File name must match project id');
       if (!(p.profile in studio.profiles)) throw new Error(`project "${p.id}" uses unknown profile "${p.profile}"`);
       projects.push(p);
     } catch (e) { projectErrors.push({ file, id, message: e instanceof Error ? e.message : String(e) }); }
   }
   const accounts = loadYaml(path.join(configDir, 'accounts.yaml'), accountsSchema, vars);
-  const issues = validateAccounts(studio, accounts, projects, homeDir);
+  const issues = validateAccounts(studio, accounts, projects, homeDir, { persisted: true });
   if (issues.length > 0) throw new Error('accounts.yaml / project accounts:\n' + issues.map((i) => `  - ${i.where}: ${i.message}`).join('\n'));
   return { studio, rules, accounts, projects, projectErrors };
 }

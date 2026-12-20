@@ -6,8 +6,7 @@ import type { ProjectConfig } from '../config.js';
 import type { PaperclipApi } from '../paperclip/client.js';
 import { labelNames } from '../paperclip/labels.js';
 import { scanDiff, scanSecrets, type SecretFinding } from '../security/secrets.js';
-import { changeDigest } from './cto.js';
-import { advanceCtoCard, type CtoStepResult } from './ctoFlow.js';
+import type { CtoStepResult } from './ctoFlow.js';
 import { changedPaths, commitAll, diffText, mergeBranch, untrackedPaths, type MergeResult } from './git.js';
 import { issueGateState, type IssueGateState, type IssueGateView } from './issueState.js';
 import { decideMerge, type GateDecision, type QaStatus } from './mergeGate.js';
@@ -38,19 +37,14 @@ export interface GateReport {
 
 export interface GateOptions {
   apply?: boolean;
-  /** CTO's own explicit authorisation from the command line (not through a card) */
-  ctoApproved?: boolean;
   security?: 'none' | 'low' | 'medium' | 'high' | 'critical';
   /** where to write the project's change report, and who is acting. Omit to write no report. */
   report?: { dataDir: string; actor: string };
 }
 
-/**
- * The whole merge gate for one issue, shared by `pnpm merge` and the console: QA (the project's own test command), secret scan of what the
- * task adds, review and CTO-card state, verdict, and -- with apply -- create the card when needed or commit and merge when allowed.
- * Without apply nothing is written anywhere.
- */
+/** The legacy CLI can inspect L2 work. Only the isolated project runner can approve it. */
 export async function runGate(api: PaperclipApi, rules: ApprovalRules, project: ProjectConfig, issueRef: string, opts: GateOptions = {}): Promise<GateReport> {
+  rules = { ...rules, l2: { ...rules.l2, paths: [...rules.l2.paths, ...(project.flow?.l2Paths ?? [])] } };
   const issue = await api.request<GateIssue>('GET', `/issues/${issueRef}`);
   const ident = issue.identifier ?? issue.id;
   const base: GateReport = { issue: { id: issue.id, identifier: ident, title: issue.title, status: issue.status }, workspace: null, paths: [], qa: 'not_run', qaTail: '', state: null, decision: null, card: null, cardNote: '', secrets: [], merged: null, stopped: null };
@@ -73,17 +67,9 @@ export async function runGate(api: PaperclipApi, rules: ApprovalRules, project: 
     try { if (statSync(abs).size <= 1_000_000) found.push(...scanSecrets(rel, readFileSync(abs, 'utf8'))); } catch { /* unreadable file: skip */ }
   }
   const input = (ctoApproved: boolean) => ({ rules, changedPaths: paths, labels: labelNames(issue), securitySeverity: opts.security ?? 'none', secretFindings: found.length, qa, crossReview: state.crossReview, ctoApproved });
-  let decision = decideMerge(input(state.ctoApproved || !!opts.ctoApproved));
-  let card: CtoStepResult | null = null; let cardNote = '';
-  if (decision.action === 'wait_cto') {
-    const files = untracked.flatMap((rel) => { try { return [{ path: rel, content: readFileSync(path.join(ws.cwd, rel), 'utf8') }]; } catch { return []; } });
-    const digest = changeDigest(paths, diffText(ws.cwd, baseRef), files);
-    card = await advanceCtoCard(api, { companyId: issue.companyId, issueId: issue.id, issueIdentifier: ident, title: issue.title, reasons: decision.reasons, changedPaths: paths, digest, qa, crossReview: state.crossReview }, { dryRun: !opts.apply });
-    if (card.step === 'approved') { decision = decideMerge(input(true)); cardNote = `CTO card ${card.approvalId}: approved`; }
-    else if (card.step === 'waiting') cardNote = `CTO card ${card.approvalId}: waiting for the CTO (studio console or Paperclip)`;
-    else if (card.step === 'rejected') { decision = { ...decision, action: 'blocked', blockers: [`CTO ${card.reason === 'rejected' ? 'rejected' : 'asked for changes on'} card ${card.approvalId}; change the work and run again`] }; cardNote = `CTO card ${card.approvalId}: ${card.reason}`; }
-    else cardNote = card.approvalId === '(dry-run)' ? 'no CTO card yet (check only: apply to create it)' : `CTO card ${card.approvalId} created${card.cancelledStale.length ? `; cancelled ${card.cancelledStale.length} stale card(s)` : ''}`;
-  }
+  const decision = decideMerge(input(false));
+  const card = null;
+  const cardNote = decision.action === 'wait_cto' ? 'The project CTO Agent reviews L2 after QA and independent review.' : '';
   const report: GateReport = { ...base, workspace: { cwd: ws.cwd, branch: ws.branchName, base: baseRef }, paths, qa, qaTail: qa === 'fail' ? qaOutput.split('\n').slice(-10).join('\n') : '', state, decision, card, cardNote,
     secrets: found.slice(0, 20).map((f) => ({ rule: f.rule, file: f.file, line: f.line, redacted: f.redacted })) };
   if (decision.action === 'merge' && opts.apply) {
@@ -93,9 +79,8 @@ export async function runGate(api: PaperclipApi, rules: ApprovalRules, project: 
   }
   if (opts.report && opts.apply) {
     const designFiles = paths.filter((p) => matchesAny(p, rules.l2.paths));
-    if (report.merged) recordChange(opts.report.dataDir, project.id, { at: new Date(), area: 'merge', actor: opts.report.actor, action: `${ident} merged into ${baseRef} (${report.merged.sha.slice(0, 10)})`, details: [`task: ${issue.title}`, `files: ${paths.join(', ') || '(none)'}`, `qa: ${qa}; cross-review: ${state.crossReview}; level ${decision.level}`, ...(card?.step === 'approved' ? [`CTO card ${card.approvalId} approved`] : [])],
+    if (report.merged) recordChange(opts.report.dataDir, project.id, { at: new Date(), area: 'merge', actor: opts.report.actor, action: `${ident} merged into ${baseRef} (${report.merged.sha.slice(0, 10)})`, details: [`task: ${issue.title}`, `files: ${paths.join(', ') || '(none)'}`, `qa: ${qa}; cross-review: ${state.crossReview}; level ${decision.level}`],
       design: designFiles.length ? { status: 'deviates', note: `changes design files (${designFiles.join(', ')}) with the CTO's approval` } : { status: 'matches', note: 'no design file touched' } });
-    else if (card?.step === 'requested') recordChange(opts.report.dataDir, project.id, { at: new Date(), area: 'gate', actor: opts.report.actor, action: `${ident}: CTO approval card created`, details: [`why: ${decision.reasons.join('; ')}`, `files: ${paths.join(', ')}`], design: { status: 'deviates', note: 'a design change waits for the CTO' } });
   }
   return report;
 }

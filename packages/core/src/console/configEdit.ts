@@ -1,8 +1,9 @@
 import path from 'node:path';
+import { mkdirSync } from 'node:fs';
 import { parse, parseDocument, type Document, type Scalar, type YAMLMap, type YAMLSeq } from 'yaml';
-import { accountSchema, accountsSchema, validateAccounts, type Account } from '../accounts.js';
-import { projectSchema, studioSchema } from '../config.js';
-import { collapseVars, expandVars, type PathVars } from '../paths.js';
+import { accountSchema, accountsSchema, validateAccounts, type Account, type Catalogs } from '../accounts.js';
+import { projectSchema, routeSchema, studioSchema } from '../config.js';
+import { localProjectFile, projectFiles, pathVarsFor, collapseVars, expandVars, type PathVars } from '../paths.js';
 import { diffLines } from '../ops/changeReport.js';
 
 /** Config files, abstracted so the editor is testable without a disk. Paths are relative to the config directory. */
@@ -13,6 +14,7 @@ export interface ConfigIo {
 }
 
 export type ConfigEdit =
+  | { op: 'project-routes'; project: string; routes: Record<string, unknown> }
   | { op: 'project-account'; project: string; key: string; account: string | null }
   | { op: 'department-account'; department: string; account: string }
   | { op: 'account-upsert'; id: string; account: unknown }
@@ -42,13 +44,25 @@ function projectFile(io: ConfigIo, id: string): string | null {
  * Apply one edit to the YAML (comments and layout are kept), validate the WHOLE resulting config (every schema plus the
  * cross-file account rules) and write only if it is valid. Never writes a partial or invalid state.
  */
-export function applyConfigEdit(io: ConfigIo, edit: ConfigEdit, homeDir: string, vars?: PathVars): EditResult {
+export function applyConfigEdit(io: ConfigIo, edit: ConfigEdit, homeDir: string, vars?: PathVars, catalogs?: Catalogs): EditResult {
   const texts = new Map<string, string>();
   const get = (rel: string) => texts.get(rel) ?? io.read(rel);
   const docOf = (rel: string): Document => parseDocument(get(rel));
   const put = (rel: string, doc: Document) => { texts.set(rel, doc.toString()); };
 
   switch (edit.op) {
+    case 'project-routes': {
+      const rel = projectFile(io, edit.project);
+      if (!rel || !edit.routes || typeof edit.routes !== 'object') return { ok: false, issues: ['unknown project or invalid routes'] };
+      const doc = docOf(rel);
+      for (const [role, value] of Object.entries(edit.routes)) {
+        const r = routeSchema.safeParse(value);
+        if (!ID.test(role) || !r.success) return { ok: false, issues: ['invalid route for ' + role] };
+        doc.setIn(['routes', role], r.data);
+      }
+      put(rel, doc);
+      break;
+    }
     case 'project-account': {
       const rel = projectFile(io, edit.project);
       if (!rel) return { ok: false, issues: [`unknown project "${edit.project}"`] };
@@ -87,16 +101,29 @@ export function applyConfigEdit(io: ConfigIo, edit: ConfigEdit, homeDir: string,
       put('accounts.yaml', accDoc);
       const studioDoc = docOf('studio.yaml');
       for (const d of (studioDoc.get('departments', true) as YAMLSeq<YAMLMap>).items) if (d.get('account') === edit.id) d.set('account', edit.to);
+      const rename = (doc: Document, keys: string[]) => {
+        if (doc.getIn(keys) !== edit.id) return false;
+        doc.setIn(keys, edit.to);
+        return true;
+      };
+      rename(studioDoc, ['cto', 'account']);
+      rename(studioDoc, ['cto', 'fallback', 'account']);
+      for (const key of Object.keys(studioDoc.toJS().fallbacks ?? {})) rename(studioDoc, ['fallbacks', key, 'account']);
       put('studio.yaml', studioDoc);
       for (const f of io.list('projects').filter((n) => n.endsWith('.yaml'))) {
         const rel = `projects/${f}`; const pd = docOf(rel);
         const m = pd.get('accounts', true) as YAMLMap<Scalar, Scalar> | undefined;
         let touched = false;
         for (const x of m?.items ?? []) if (x.value?.value === edit.id) { x.value.value = edit.to; touched = true; }
+        for (const key of Object.keys(pd.toJS().routes ?? {})) {
+          if (rename(pd, ['routes', key, 'account'])) touched = true;
+          if (rename(pd, ['routes', key, 'fallback', 'account'])) touched = true;
+        }
         if (touched) put(rel, pd);
       }
       break;
     }
+    default: return { ok: false, issues: ['unknown edit'] };
     case 'account-remove': {
       const doc = docOf('accounts.yaml');
       doc.deleteIn(['accounts', edit.id]);
@@ -116,7 +143,8 @@ export function applyConfigEdit(io: ConfigIo, edit: ConfigEdit, homeDir: string,
       try { return [projectSchema.parse(expandVars(parse(get(rel)), vars))]; } catch (e) { if (texts.has(rel)) throw e; return []; }
     });
     for (const p of projects) if (!(p.profile in studio.profiles)) issues.push(`project ${p.id}: unknown profile "${p.profile}"`);
-    for (const i of validateAccounts(studio, accounts, projects, homeDir)) issues.push(`${i.where}: ${i.message}`);
+    const changed = edit.op === 'project-routes' ? { project: edit.project, roles: Object.keys(edit.routes) } : undefined;
+    for (const i of validateAccounts(studio, accounts, projects, homeDir, { persisted: true, catalogs, changed })) issues.push(`${i.where}: ${i.message}`);
   } catch (e) { issues.push(e instanceof Error ? e.message.split('\n').slice(0, 6).join(' | ') : String(e)); }
   if (issues.length > 0) return { ok: false, issues };
   const describe = describeEdit(io, edit, texts);
@@ -136,10 +164,16 @@ function stripDefaults(a: Account, vars?: PathVars): Record<string, unknown> {
 
 /** ConfigIo over the real disk, rooted at the config directory. */
 export function diskIo(root: string, fs: { readFileSync(p: string, e: 'utf8'): string; writeFileSync(p: string, d: string): void; readdirSync(p: string): string[] }): ConfigIo {
+  const vars = pathVarsFor(root);
+  const files = projectFiles(root,vars,fs.readdirSync);
   return {
-    read: (rel) => fs.readFileSync(path.join(root, rel), 'utf8'),
-    write: (rel, text) => fs.writeFileSync(path.join(root, rel), text),
-    list: (rel) => fs.readdirSync(path.join(root, rel)),
+    read: (rel) => fs.readFileSync(rel.startsWith('projects/') ? files.get(path.basename(rel))! : path.join(root, rel), 'utf8'),
+    write: (rel, text) => {
+      const dest = rel.startsWith('projects/') ? localProjectFile(vars, path.basename(rel,'.yaml')) : path.join(root,rel);
+      mkdirSync(path.dirname(dest), { recursive:true });
+      fs.writeFileSync(dest,text);
+    },
+    list: (rel) => rel === 'projects' ? [...files.keys()] : fs.readdirSync(path.join(root, rel)),
   };
 }
 
@@ -150,6 +184,8 @@ function describeEdit(io: ConfigIo, edit: ConfigEdit, texts: ReadonlyMap<string,
   const allProjects = io.list('projects').filter((n) => n.endsWith('.yaml')).map((f) => (parse(io.read(`projects/${f}`)) as { id: string }).id);
   const studio = parse(io.read('studio.yaml')) as { departments: { id: string; account: string }[] };
   switch (edit.op) {
+    case 'project-routes':
+      return { projects: [edit.project], action: 'Updated routing for ' + Object.keys(edit.routes).join(', '), details: lines, design: { status: 'n/a', note: 'Client routing' } };
     case 'project-account': {
       const dflt = studio.departments.find((d) => d.id === edit.key)?.account;
       const text = edit.account === null ? `override "${edit.key}" removed: back to the company default` : `"${edit.key}" now uses account ${edit.account}`;

@@ -5,10 +5,10 @@ import { asList, type PaperclipApi } from '../paperclip/client.js';
 import { creationOrder, planSeed, type SeedPlan } from './plan.js';
 
 interface CompanyRow { id: string; name: string }
-interface AgentRow { id: string; name: string; metadata?: { studio?: unknown } | null; lifecycleState?: string; lifecycleError?: string | null; status?: string; adapterConfig?: Record<string, unknown> }
+interface AgentRow { adapterType?: string; id: string; name: string; metadata?: { studio?: unknown } | null; lifecycleState?: string; lifecycleError?: string | null; status?: string; adapterConfig?: Record<string, unknown> }
 
 /** Keys we own in adapterConfig. Everything else (instruction paths Paperclip adds, etc.) is preserved on update. */
-const MANAGED_CONFIG_KEYS = ['cwd', 'model', 'engine', 'timeoutSec', 'maxTurnsPerRun', 'env'] as const;
+const MANAGED_CONFIG_KEYS = ['cwd', 'model', 'engine', 'timeoutSec', 'maxTurnsPerRun', 'env', 'args', 'command', 'effort', 'modelReasoningEffort', 'reasoningEffort'] as const;
 
 /** The managed keys whose value differs between what we want and what the agent has. Pure. */
 export function configDrift(wanted: Record<string, unknown>, actual: Record<string, unknown> | undefined): string[] {
@@ -79,6 +79,8 @@ export async function seedCompany(api: PaperclipApi, studio: StudioConfig, accou
       const row = rowByName.get(a.name)!;
       idByKey.set(a.key, row.id);
       const keys = configDrift(a.create.adapterConfig, row.adapterConfig);
+      const switching = row.adapterType && row.adapterType !== a.create.adapterType;
+      if (switching) keys.push('adapterType');
       const metaDiffers = JSON.stringify((row.metadata as { studio?: unknown } | null)?.studio ?? null) !== JSON.stringify((a.create.metadata as { studio?: unknown }).studio ?? null);
       const renamed = row.name !== a.name;
       if (keys.length > 0 || metaDiffers || renamed) {
@@ -89,6 +91,7 @@ export async function seedCompany(api: PaperclipApi, studio: StudioConfig, accou
           else merged[k] = a.create.adapterConfig[k];
         }
         await api.request('PATCH', `/agents/${row.id}`, {
+          ...(switching ? { adapterType: a.create.adapterType } : {}),
           adapterConfig: merged,
           ...(metaDiffers ? { metadata: { ...((row.metadata as object | null) ?? {}), ...a.create.metadata } } : {}),
           ...(renamed ? { name: a.name } : {}),

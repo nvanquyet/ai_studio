@@ -1,77 +1,82 @@
-// Parallel independent review with fail-over between providers. Reads the author's branch worktree, not the main checkout.
-import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, realpathSync, statSync , mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { LIMITS, agyInput, buildBundle, buildPrompt, enforceViewed, parseAgyStream, parseReviewFiles, parseVerdict } from '../packages/core/src/review/agyReview.mjs';
 
-const CODEX_HOME = path.join(import.meta.dirname, '..', 'data', 'accounts', 'codex-main');
-const MAX_IMAGES = 8;
-const BACKENDS = [ { name: 'codex-1', provider: 'openai' }, { name: 'codex-2', provider: 'openai' }, { name: 'agy', provider: 'antigravity' } ];
-const busy = new Set();
-const coolUntil = {};
-const reviewing = new Set();
-const QUOTA = /session limit|usage limit|quota|rate.?limit|429|exhausted/i;
-
-export const readText = (abs) => { try { return statSync(abs).isFile() ? readFileSync(abs, 'utf8') : null; } catch { return null; } };
-
-/** The files to judge: what the issue lists plus what the branch really changed (text first, a capped number of images). */
-export function reviewFiles(description, changed, isUnity) {
-  const usable = changed.filter((f) => !/\.(meta|svg)$/i.test(f) || /(^|\/)(ref|reference)\/[^/]*sheet/i.test(f));
-  const images = usable.filter((f) => /\.(png|jpe?g|webp)$/i.test(f)).slice(0, MAX_IMAGES);
-  const text = usable.filter((f) => /\.(cs|md|json|ps1|shader|hlsl|py|asmdef)$/i.test(f));
-  const files = [...new Set([...parseReviewFiles(description), ...text, ...images])];
-  if (isUnity) files.push('docs/unity-standards.md');
-  return [...new Set(files)];
+function run(cmd, args, input, cwd, env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { cwd, env, windowsHide: true });
+    let out = '', err = '';
+    const timer = setTimeout(() => child.kill(), 15 * 60000);
+    child.once('error', reject);
+    child.stdin.on('error', () => {});
+    child.stdout.on('data', (data) => { out += data; });
+    child.stderr.on('data', (data) => { err = (err + data).slice(-4000); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code !== 0) reject(Error((err + ' ' + out.slice(-1200)).trim() || cmd + ' exited ' + code));
+      else resolve(out);
+    });
+    child.stdin.end(input);
+  });
 }
 
-const run = (cmd, args, { input, cwd, env }) => new Promise((resolve) => {
-  const child = spawn(cmd, args, { cwd, env, shell: process.platform === 'win32', windowsHide: true });
-  let out = ''; let err = '';
-  const timer = setTimeout(() => child.kill(), 20 * 60_000);
-  child.stdout.on('data', (d) => { out += d; });
-  child.stderr.on('data', (d) => { err += d; });
-  child.on('close', (code) => { clearTimeout(timer); resolve({ code, out, err }); });
-  child.stdin.end(input);
-});
-
-async function ask(backend, prompt, root, images) {
-  if (backend.provider === 'antigravity') {
-    const r = await run('agy', ['--model', 'gemini-4-hydrogen-high', '--mode', 'plan', '--print', '""', '--input-format', 'stream-json', '--output-format', 'stream-json'], { input: agyInput(prompt), cwd: root, env: process.env });
-    const p = parseAgyStream(r.out);
-    return { text: p.text, error: p.error ?? (p.text ? null : r.err.slice(-400)), viewed: p.viewed };
+// A fresh, read-only session for each planning, QA or review decision. Never inherit billing credentials.
+// A tool-less text call needs no project context: an empty cwd keeps CLAUDE.md, agents and skills (about 49k tokens) out of every call.
+function neutralDir(home) { const d = path.join(home, 'neutral'); mkdirSync(d, { recursive: true }); return d; }
+export async function ask(target, account, prompt, cwd, images = []) {
+  const env = { ...process.env };
+  for (const key of ['PAPERCLIP_API_KEY','OPENAI_API_KEY','ANTHROPIC_API_KEY','ANTHROPIC_AUTH_TOKEN','GEMINI_API_KEY','GOOGLE_API_KEY','CODEX_API_KEY']) delete env[key];
+  if (account.kind === 'api_key') throw Error('Use a signed-in CLI for local decisions. API keys stay in Paperclip.');
+  const effort = target.effort ? ['--effort', target.effort] : [];
+  if (account.provider === 'antigravity') {
+    const raw = await run('agy', ['--model', target.model, ...effort, '--mode', 'plan', '--sandbox', '--print', '',
+      '--input-format', 'stream-json', '--output-format', 'stream-json'], agyInput(prompt), cwd, env);
+    const a = parseAgyStream(raw);
+    if (a.error || !a.text) throw Error(a.error || 'Empty Antigravity response');
+    return { text: a.text, viewed: a.viewed, tokens: tokens(a.usage) };
   }
-  const args = ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-m', 'gpt-5.6-luna', ...images.flatMap((i) => ['-i', `"${i.abs}"`]), '-'];
-  const r = await run('codex', args, { input: `${prompt}\n\nThe listed images are ATTACHED to this message in the same order: look at them directly instead of using read_file.`, cwd: root, env: { ...process.env, CODEX_HOME } });
-  return { text: r.out.trim(), error: r.code === 0 && r.out.trim() ? null : r.err.slice(-600), viewed: images.map((i) => i.abs) };
+  if (account.provider === 'claude') {
+    const content = images.map(({ abs }) => {
+      const media_type = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' }[path.extname(abs).toLowerCase()];
+      if (!media_type) throw Error('Unsupported image type for Claude');
+      return { type: 'image', source: { type: 'base64', media_type, data: readFileSync(abs, 'base64') } };
+    });
+    const input = images.length ? JSON.stringify({ type: 'user', message: { role: 'user', content: [...content,
+      { type: 'text', text: prompt + '\nImages are attached in listed order. Examine them directly without tools.' }] } }) + '\n' : prompt;
+    const raw = await run('claude', ['-p', '--model', target.model, ...effort,
+      ...(images.length ? ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['--output-format', 'json']),
+      '--no-session-persistence', '--tools', '', '--permission-mode', 'plan'], input, neutralDir(account.home), { ...env, CLAUDE_CONFIG_DIR: account.home });
+    const a = JSON.parse(images.length ? raw.trim().split(/\r?\n/).at(-1) : raw);
+    if (a.is_error || !a.result) throw Error(a.result || 'Empty Claude response');
+    return { text: a.result, viewed: images.map((i) => i.abs), tokens: tokens(a.usage) };
+  }
+  if (account.provider !== 'openai') throw Error('No local model driver for ' + account.provider);
+  const args = ['exec', '--json', '--sandbox', 'read-only', '--skip-git-repo-check', '-m', target.model,
+    ...(target.effort ? ['-c', 'model_reasoning_effort="' + target.effort + '"'] : []),
+    ...images.flatMap((i) => ['-i', i.abs]), '-'];
+  const raw = await run('codex', args, prompt + (images.length ? '\nAll listed images are attached in order. Inspect them directly.' : ''), cwd, { ...env, CODEX_HOME: account.home });
+  const events = raw.trim().split(/\r?\n/).flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
+  const text = events.filter((e) => e.type === 'item.completed' && e.item?.type === 'agent_message').at(-1)?.item.text;
+  if (!text) throw Error(events.find((e) => e.error)?.error?.message || 'Empty Codex response');
+  return { text, viewed: images.map((i) => i.abs), tokens: events.reduce((n, e) => n + tokens(e.usage), 0) };
 }
 
-/** Starts reviews for issues in review on every free backend. `onVerdict` records the decision. */
-export function scheduleReviews({ issues, workerProvider, repo, log, onVerdict }) {
-  for (const issue of issues) {
-    if (reviewing.has(issue.id)) continue;
-    const free = BACKENDS.filter((b) => !busy.has(b.name) && !(coolUntil[b.provider] > Date.now()));
-    if (!free.length) return;
-    // Prefer a different provider than the author's.
-    const backend = free.find((b) => b.provider !== workerProvider(issue)) ?? free[0];
-    busy.add(backend.name); reviewing.add(issue.id);
-    (async () => {
-      const branch = /-b (task\/[\w./-]+)/.exec(issue.description ?? '')?.[1];
-      const wt = branch && path.join(repo, '.claude', 'worktrees', branch.slice(5));
-      const root = wt && existsSync(wt) ? wt : repo;
-      let changed = [];
-      try { if (branch) changed = execFileSync('git', ['-C', repo, 'diff', '--name-only', '--diff-filter=AM', `master...${branch}`], { encoding: 'utf8' }).split('\n').filter(Boolean); } catch { /* no branch: judge the listed files */ }
-      const isUnity = changed.some((f) => f.startsWith('UNITY_PROJECT')) || /unity|scene|prefab/i.test(issue.title);
-      const read = (abs) => readText(abs) ?? readText(path.join(repo, path.relative(root, abs)));
-      const bundle = buildBundle(root, reviewFiles(issue.description, changed, isUnity), read, LIMITS, (abs) => existsSync(abs));
-      log(`${issue.identifier}: review by ${backend.name}: ${bundle.included.length} files, ${bundle.images.length} images`);
-      const res = await ask(backend, buildPrompt({ title: `${issue.identifier}: ${issue.title}`, description: issue.description ?? '', bundle }), root, bundle.images);
-      if (res.error) {
-        if (QUOTA.test(res.error)) coolUntil[backend.provider] = Date.now() + 30 * 60_000;
-        log(`${issue.identifier}: ${backend.name} failed: ${res.error.replace(/\s+/g, ' ').slice(0, 200)}`);
-        return;
-      }
-      const { verdict, notOpened } = enforceViewed(parseVerdict(res.text), bundle.images, res.viewed);
-      await onVerdict(issue, verdict, `**Independent review (${backend.name})** - verdict: \`${verdict.toUpperCase()}\`\nFiles ${bundle.included.length}, images ${bundle.images.length - notOpened.length}/${bundle.images.length}.\n\n${res.text}`);
-    })().catch((e) => log(`${issue.identifier}: review crashed: ${e.message}`)).finally(() => { busy.delete(backend.name); reviewing.delete(issue.id); });
-  }
+const tokens = (u) => Number(u?.input_tokens ?? u?.inputTokens ?? 0) + Number(u?.output_tokens ?? u?.outputTokens ?? 0);
+
+export async function review(issue, evidence, brief, request, test) {
+  const root = evidence.cwd;
+  const files = [...new Set([...parseReviewFiles(issue.description), ...evidence.files])];
+  const safe = (abs) => {
+    if (!existsSync(abs)) return false;
+    const back = path.relative(realpathSync(root), realpathSync(abs));
+    return !back.startsWith('..') && !path.isAbsolute(back) && !/(^|[\\/])\.git([\\/]|$)/i.test(back)
+      && statSync(abs).isFile() && statSync(abs).size < 8 * 1024 * 1024;
+  };
+  const bundle = buildBundle(root, files, (abs) => safe(abs) ? readFileSync(abs, 'utf8') : null, LIMITS, safe);
+  const prompt = buildPrompt({ title: issue.title, description: issue.description + '\nQA output:\n' + test + '\nClient requirements:\n' + brief, bundle });
+  const res = await request('cross-review', prompt, root, bundle.images, evidence.account);
+  const { verdict } = enforceViewed(parseVerdict(res.text), bundle.images, res.viewed);
+  if (verdict !== 'pass') throw Error('Review ' + verdict + ': ' + res.text.slice(-1500));
+  return res.text;
 }

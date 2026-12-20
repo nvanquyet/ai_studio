@@ -59,8 +59,8 @@ describe('planSeed', () => {
       expect(a.name).toMatch(/ \[game-a\]$/);
       const m = (a.create.metadata as any).studio;
       expect(m.project).toBe('game-a');
-      // every agent logs in as a subscription account, except the Antigravity reviewer: it uses the agy login of this PC (kind none)
-      expect(m.account).toMatchObject({ id: expect.any(String), kind: a.department === 'cross-review' ? 'none' : 'subscription', source: 'default' });
+      // every agent logs in as a subscription account, except Antigravity roles: it uses the agy login of this PC (kind none)
+      expect(m.account).toMatchObject({ id: expect.any(String), kind: ['cross-review','art-2d'].includes(a.department) ? 'none' : 'subscription', source: 'default' });
     }
     expect(JSON.stringify(plan)).not.toMatch(/sk-/);
   });
@@ -91,9 +91,9 @@ describe('planSeed', () => {
     const qa = ok.agents.find((a) => a.department === 'qa')!;
     expect(qa.create.adapterConfig.env).toEqual({ ANTHROPIC_API_KEY: { type: 'secret_ref', secretId: 'sec-1', version: 'latest' } });
     expect((qa.create.metadata as any).studio.account).toMatchObject({ id: 'claude-api-demo', kind: 'api_key', source: 'provider-model' });
-    // other Claude departments (opus/sonnet) are untouched by a haiku-only override
+    // PMO is now on Codex and unaffected by a haiku-only override
     const pmo = ok.agents.find((a) => a.department === 'pmo')!;
-    expect((pmo.create.adapterConfig.env as any).CLAUDE_CONFIG_DIR).toMatch(/claude-main$/);
+    expect((pmo.create.adapterConfig.env as any).CODEX_HOME).toMatch(/codex-main$/);
   });
 
 

@@ -9,24 +9,27 @@ import type { LoginState } from '../accountsStatus.js';
 import { asList, PaperclipHttpError, type PaperclipApi } from '../paperclip/client.js';
 import { applyConfigEdit, diskIo, type ConfigEdit } from './configEdit.js';
 import { buildSnapshot, type RawActivity, type RawAgent, type RawApproval, type RawIssue, type RawRoutine, type RawRun, type Snapshot } from './model.js';
+import type { CatalogReader } from './modelCatalog.js';
 import { buildAccountsView } from './accountsView.js';
 import { readdirSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { ADAPTER_OF_PROVIDER, LOGIN } from '../accountsStatus.js';
 import { pathVarsFor, saveRoot } from '../paths.js';
+import { quotaReader } from './quota.js';
+import { agency } from './agency.js';
+import { worktrees } from '../agency/workspace.js';
+import { instance, stateOf } from '../agency/state.js';
 import { createAuth } from './auth.js';
 import { ENGINES, attachProject, createProjectFiles, inspectRepo, type AttachProjectSpec, type NewProjectSpec, type ProjectFilesContext } from './newProject.js';
 import { usageView } from './features.js';
 import { HOME_ENV, defaultSessionDir, isDefaultSession } from '../accounts.js';
-import { runGate } from '../gate/runGate.js';
-import { createIntakeIssue } from '../intake/create.js';
 import { setupProject } from '../seed/projectSetup.js';
 import { studioDataFor } from '../ops/studioData.js';
 import { seedProjectRoutines } from '../routines/routines.js';
 import { exportAudit, auditFile, auditStatus, listBackups, runBackup } from '../ops/jobs.js';
 import { COMPANY_REPORT, readReport, recordChange, type ChangeEntry } from '../ops/changeReport.js';
-import { costsView, forecastView, hostJobsStatus, orgView, projectsView, resolveWorktreeFile, scanProjectSecrets, securityView, skillsView, tasksList, taskDetail, type FeatureCtx } from './features.js';
+import { costsView, forecastView, hostJobsStatus, orgView, projectsView, resolveWorktreeFile, scanProjectSecrets, securityView, skillsView, tasksList, taskDetail, agentHistory, type FeatureCtx } from './features.js';
 
 export interface ConsoleDeps {
   api: PaperclipApi;
@@ -34,6 +37,7 @@ export interface ConsoleDeps {
   /** the user's home directory (default session folders of the CLIs are offered from it) */
   homeDir: string;
   /** current login state of every account; may be slow, the console caches it */
+  modelCatalogs?: CatalogReader;
   loginStates: (secretNames: ReadonlySet<string>) => Promise<Record<string, LoginState>>;
   /** push the (new) account env to the project's agents. Returns a short human summary. */
   applyToAgents: (projectId: string) => Promise<string>;
@@ -48,7 +52,7 @@ export interface ConsoleOptions { host?: string; port?: number; pollMs?: number;
 export interface ConsoleHandle { server: Server; token: string; origin: string; close(): Promise<void>; port: number }
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'web');
-const MAX_BODY = 1024 * 1024;
+const MAX_BODY = 4 * 1024 * 1024;
 
 const safeEq = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
@@ -79,7 +83,7 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
   const { vars: { DATA: dataDir }, dirs } = studioDataFor(deps.configDir);
   const aiStudio = path.resolve(deps.configDir, '..');
   const instanceDir = process.env.PAPERCLIP_INSTANCE_DIR ?? path.join(deps.homeDir, '.paperclip', 'instances', 'default');
-  const ACTOR = 'CTO (console)';
+  const ACTOR = 'Client';
 
   // ---- Paperclip data ----
   let companyId: string | null = null;
@@ -92,21 +96,31 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
   }
   const list = async <T>(route: string, key?: string): Promise<T[]> => { try { return asList<T>(await deps.api.request('GET', route), key); } catch { return []; } };
 
-  async function collect(projectId: string | null): Promise<Snapshot & { error?: string }> {
+  const balances = quotaReader();
+  const flow = agency(deps, config, company);
+  async function collect(projectId: string | null): Promise<Snapshot & { error?: string; flow?: unknown; usage?: unknown; balances?: unknown }> {
     const cfg = config();
     const project = cfg.projects.find((p) => p.id === projectId) ?? cfg.projects[0] ?? null;
     let cid: string;
     try { cid = await company(); } catch (e) {
       return { ...buildSnapshot({ studio: cfg.studio, projects: cfg.projects, project, agents: [], issues: [], approvals: [], routines: [], runs: [], activity: [], now: now() }), error: e instanceof Error ? e.message : String(e) };
     }
-    const [agents, issues, approvals, routines, runs, activity, pcProjects] = await Promise.all([
-      list<RawAgent>(`/companies/${cid}/agents`, 'agents'), list<RawIssue>(`/companies/${cid}/issues?limit=200`, 'issues'),
+    const [agents, issues, approvals, routines, runs, activity, pcProjects, usage] = await Promise.all([
+      list<RawAgent>(`/companies/${cid}/agents`, 'agents'), list<RawIssue>(`/companies/${cid}/issues?limit=500`, 'issues'),
       list<RawApproval>(`/companies/${cid}/approvals`, 'approvals'), list<RawRoutine>(`/companies/${cid}/routines`, 'routines'),
       list<RawRun>(`/companies/${cid}/live-runs`, 'runs'), list<RawActivity>(`/companies/${cid}/activity?limit=12`, 'activity'),
       list<{ id: string; name: string }>(`/companies/${cid}/projects`, 'projects'),
+      usageView({ ...cfg, api: deps.api, companyId: cid, vars: vars(), aiStudio, instanceDir, now: now() }, project?.id),
     ]);
     const pc = pcProjects.find((p) => p.name === project?.name);
-    return buildSnapshot({ studio: cfg.studio, projects: cfg.projects, project, agents, issues, approvals, routines, runs, activity, paperclipProjectId: pc?.id ?? null, now: now() });
+    const scoped = pc ? issues.filter((i) => i.projectId === pc.id) : [];
+    const ids = new Set([...scoped.map((i) => i.id), ...agents.filter((a) => a.metadata?.studio?.project === project?.id).map((a) => a.id)]);
+    const snapshot = buildSnapshot({ studio: cfg.studio, projects: cfg.projects, project, agents, issues: scoped,
+      approvals: approvals.filter((a) => ['paid','publish','paid-credits','store-publish'].includes(String(a.payload?.kind)) &&
+        (ids.has(String(a.payload?.issueId)) || a.payload?.projectId === pc?.id && !!pc)), routines, runs,
+      activity: activity.filter((a) => ids.has(String((a as RawActivity & {entityId?: string}).entityId)) || (!!pc && a.details?.projectId === pc.id)),
+      paperclipProjectId: pc?.id ?? null, now: now() });
+    return { ...snapshot, flow: project ? flow.status(cfg, project, scoped) : null, usage, balances: deps.dataDir ? balances(cfg.accounts) : {} };
   }
 
   const projectCtx = (): ProjectFilesContext => {
@@ -188,10 +202,15 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
       if (sig !== c.last) { c.last = sig; c.res.write(`event: snapshot\ndata: ${body}\n\n`); } else c.res.write(': keepalive\n\n');
     }
   }
-  const ensureTimer = () => { if (!timer) timer = setInterval(() => { void tick(); }, pollMs); };
+  let polling = false;
+  const ensureTimer = () => { if (!timer) timer = setInterval(() => {
+    if (polling) return;
+    polling = true;
+    void tick().finally(() => { polling = false; });
+  }, pollMs); };
 
   const html = () => readFileSync(path.join(WEB, 'index.html'), 'utf8').replace('__CONSOLE_TOKEN__', token);
-  const STATIC: Record<string, string> = { '/app.js': 'text/javascript; charset=utf-8', '/style.css': 'text/css; charset=utf-8', '/render.js': 'text/javascript; charset=utf-8', '/accounts.js': 'text/javascript; charset=utf-8', '/dom.js': 'text/javascript; charset=utf-8', '/tabs.js': 'text/javascript; charset=utf-8', '/viewers.js': 'text/javascript; charset=utf-8', '/pages.js': 'text/javascript; charset=utf-8', '/shell.css': 'text/css; charset=utf-8', '/login.js': 'text/javascript; charset=utf-8' };
+  const STATIC: Record<string, string> = { '/workspace.js': 'text/javascript; charset=utf-8', '/app.js': 'text/javascript; charset=utf-8', '/style.css': 'text/css; charset=utf-8', '/render.js': 'text/javascript; charset=utf-8', '/accounts.js': 'text/javascript; charset=utf-8', '/dom.js': 'text/javascript; charset=utf-8', '/tabs.js': 'text/javascript; charset=utf-8', '/viewers.js': 'text/javascript; charset=utf-8', '/pages.js': 'text/javascript; charset=utf-8', '/shell.css': 'text/css; charset=utf-8', '/login.js': 'text/javascript; charset=utf-8' };
 
   // ---- one web, one port: everything that is not the console is Paperclip's own UI/API, proxied from here ----
   // Console: pages under /studio/, its API under /studio-api/. Paperclip: every other path (its UI at "/", its API at "/api", its WebSocket).
@@ -241,6 +260,9 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
           return send(res, 401, { error: 'sign in first' });
         } else if (me.role === 'viewer' && req.method !== 'GET' && req.method !== 'HEAD') return send(res, 403, { error: 'viewers cannot change anything' });
       }
+      if (auth && p === '/' && req.method === 'GET' && !url.searchParams.has('paperclip')) {
+        res.writeHead(302, { location: '/studio/' + url.search }); return void res.end();
+      }
       if (p.startsWith('/studio-api/')) p = '/api/' + p.slice('/studio-api/'.length);
       else if (p === '/studio') { res.writeHead(302, { location: '/studio/' }); return void res.end(); }
       else if (p === '/studio/') p = '/';
@@ -249,6 +271,11 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
       if (req.method === 'GET') {
         if (p === '/') return send(res, 200, html(), 'text/html; charset=utf-8');
         if (STATIC[p]) return send(res, 200, readFileSync(path.join(WEB, p.slice(1)), 'utf8'), STATIC[p]);
+        if (p === '/api/flow/brief') {
+          const project = config().projects.find((x) => x.id === url.searchParams.get('project'));
+          if (!project) return send(res, 404, { error: 'unknown project' });
+          return send(res, 200, flow.brief(project));
+        }
         if (p === '/api/snapshot') return send(res, 200, await collect(url.searchParams.get('project')));
         if (p === '/api/stream') {
           res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-content-type-options': 'nosniff' });
@@ -258,22 +285,30 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
           req.on('close', () => { clients.delete(client); if (clients.size === 0 && timer) { clearInterval(timer); timer = null; } });
           return;
         }
+        if (p === '/api/agent-history') return send(res, 200, await agentHistory(await fctx(), url.searchParams.get('project'), url.searchParams.get('agent') ?? ''));
         if (p === '/api/tasks') return send(res, 200, await tasksList(await fctx(), url.searchParams.get('project')));
         let g = /^\/api\/tasks\/([A-Za-z0-9-]{3,40})$/.exec(p);
         if (g) return send(res, 200, await taskDetail(await fctx(), url.searchParams.get('project'), g[1]!));
         if (p === '/api/task-file') {
           const f = await fctx(); const ref = url.searchParams.get('issue') ?? '';
-          const issue = await deps.api.request<{ currentExecutionWorkspace?: { cwd: string } | null }>('GET', `/issues/${encodeURIComponent(ref)}`);
-          if (!issue.currentExecutionWorkspace) return send(res, 404, { error: 'task has no workspace' });
-          const file = resolveWorktreeFile(issue.currentExecutionWorkspace.cwd, url.searchParams.get('path') ?? '');
-          void f;
+          const issue = await deps.api.request<{ id: string; projectId: string; currentExecutionWorkspace?: {cwd: string} }>('GET', '/issues/' + encodeURIComponent(ref));
+          const project = f.projects.find((x) => x.id === url.searchParams.get('project'));
+          const pc = (await list<{id: string; name: string}>('/companies/' + f.companyId + '/projects','projects')).find((x) => x.name === project?.name);
+          if (!project || !pc || pc.id !== issue.projectId) return send(res, 404, { error: 'unknown issue' });
+          const e = stateOf(instance(vars(), project)).tasks[issue.id];
+          const cwd = e?.cwd ?? issue.currentExecutionWorkspace?.cwd;
+          if (!cwd) return send(res, 404, { error: 'task has no workspace' });
+          if (!worktrees(project.repo).some((w) => !path.relative(w.cwd,cwd))) return send(res, 403, { error:'Unregistered workspace' });
+          const rel = url.searchParams.get('path') ?? '';
+          if (!path.relative(cwd,project.repo) && !e?.files?.includes(rel)) return send(res, 403, {error:'Unknown deliverable'});
+          const file = resolveWorktreeFile(cwd, rel);
           res.writeHead(200, { 'content-type': file.mime, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:" });
           return void res.end(readFileSync(file.abs));
         }
         if (p === '/api/me') return send(res, 200, { user: me, auth: !!auth });
         if (p === '/api/users') return me?.role === 'owner' && auth ? send(res, 200, { users: auth.list() }) : send(res, 403, { error: 'owners only' });
         if (p === '/api/engines') return send(res, 200, { engines: ENGINES.map((e) => ({ ...e, testCommand: e.testCommand(e.versions[0] ?? '') })), profiles: Object.keys(config().studio.profiles), roots: { projects: vars().PROJECTS, ...vars().roots } });
-        if (p === '/api/usage') return send(res, 200, await usageView(await fctx()));
+        if (p === '/api/usage') return send(res, 200, await usageView(await fctx(), url.searchParams.get('project') ?? undefined));
         if (p === '/api/org') return send(res, 200, await orgView(await fctx(), url.searchParams.get('project')));
         if (p === '/api/forecast') return send(res, 200, await forecastView(await fctx(), url.searchParams.get('project')));
         if (p === '/api/security') return send(res, 200, await securityView(await fctx()));
@@ -291,12 +326,17 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
         if (p === '/api/report') {
           const id = url.searchParams.get('project') ?? '';
           if (id !== COMPANY_REPORT && !config().projects.some((x) => x.id === id)) return send(res, 404, { error: 'unknown project' });
-          return send(res, 200, readReport(dataDir, id));
+          const report = readReport(dataDir, id);
+          const proj = config().projects.find((x) => x.id === id);
+          if (proj) report.text += '\n' + readReport(instance(vars(), proj), id).text;
+          return send(res, 200, report);
         }
         if (p === '/api/accounts') {
           const cfg = config();
-          const states = await refreshLogin(url.searchParams.get('refresh') === '1');
-          return send(res, 200, { ...buildAccountsView(cfg.studio, cfg.accounts, cfg.projects, states), homeBase: '${DATA}\\accounts' });
+          const force = url.searchParams.get('refresh') === '1';
+          const states = await refreshLogin(force);
+          const catalogs = await deps.modelCatalogs?.(cfg.studio, cfg.accounts, states, force);
+          return send(res, 200, { ...buildAccountsView(cfg.studio, cfg.accounts, cfg.projects, states, catalogs), homeBase: '${DATA}\\accounts' });
         }
         return send(res, 404, { error: 'not found' });
       }
@@ -304,13 +344,26 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
         if (!writeOk(req)) return send(res, 403, { error: 'missing or wrong console token / origin' });
         const body = (await readBody(req)) as Record<string, unknown>;
 
+        if (p.startsWith('/api/flow/')) {
+          const project = config().projects.find((x) => x.id === body.project);
+          if (!project) return send(res, 422, { error: 'unknown project' });
+          const action = p.slice('/api/flow/'.length);
+          try {
+            await flow.act(project, action, body);
+            note([project.id], { area: 'project', action: 'Client · ' + action });
+            return send(res, 200, { ok: true });
+          } catch (error) { return refused(res, error); }
+        }
         let m = /^\/api\/approvals\/([0-9a-f-]{36})\/(approve|reject)$/.exec(p);
         if (m) {
           const note_ = typeof body.note === 'string' ? body.note.slice(0, 2000) : undefined;
           let projectIds: string[] = []; let what = m[1]!.slice(0, 8);
-          try { const ap = await deps.api.request<{ payload?: { issueId?: string; issueIdentifier?: string; title?: string } }>('GET', `/approvals/${m[1]}`); projectIds = await projectOfIssue(ap.payload?.issueId); what = ap.payload?.title ?? ap.payload?.issueIdentifier ?? what; } catch { /* report falls back to company */ }
+          const ap = await deps.api.request<{ payload?: { kind?: string; issueId?: string; issueIdentifier?: string; title?: string } }>('GET', `/approvals/${m[1]}`);
+          if (!['paid','publish','paid-credits','store-publish'].includes(ap.payload?.kind ?? '')) return send(res, 403, { error: 'Internal decisions belong to the CTO Agent' });
+          projectIds = await projectOfIssue(ap.payload?.issueId);
+          what = ap.payload?.title ?? ap.payload?.issueIdentifier ?? what;
           const r = await deps.api.request('POST', `/approvals/${m[1]}/${m[2]}`, { decisionNote: note_ ?? null });
-          note(projectIds, { area: 'approval', action: `CTO ${m[2] === 'approve' ? 'approved' : 'sent back'}: ${what}`, details: note_ ? [`note: ${note_}`] : [], design: { status: m[2] === 'approve' ? 'deviates' : 'matches', note: m[2] === 'approve' ? 'the CTO accepted a change to a design area' : 'the design stays as it was' } });
+          note(projectIds, { area: 'approval', action: `Client ${m[2] === 'approve' ? 'approved' : 'declined'} ${what}`, details: note_ ? [note_] : [], design: { status: 'n/a', note: '' } });
           return send(res, 200, { ok: true, result: r });
         }
         m = /^\/api\/routines\/([0-9a-f-]{36})\/status$/.exec(p);
@@ -323,8 +376,26 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
           return send(res, 200, { ok: true });
         }
         if (p === '/api/config') {
-          const r = applyConfigEdit(diskIo(deps.configDir, { readFileSync: (f, e) => readFileSync(f, e), writeFileSync, readdirSync }), body.edit as ConfigEdit, deps.homeDir, vars());
+          const requested = body.edit as ConfigEdit;
+          const cfgBefore = config();
+          const catalogs = requested?.op === 'project-routes' && deps.modelCatalogs
+            ? await deps.modelCatalogs(cfgBefore.studio,cfgBefore.accounts,await refreshLogin()) : undefined;
+          const r = applyConfigEdit(diskIo(deps.configDir, { readFileSync: (f, e) => readFileSync(f, e), writeFileSync, readdirSync }), requested, deps.homeDir, vars(), catalogs);
           if (r.ok) note(r.describe.projects, { area: 'accounts', action: r.describe.action, details: r.describe.details, design: r.describe.design });
+          if (r.ok) {
+            loginCache = null;
+            const edit = body.edit as ConfigEdit;
+            const cfg = config();
+            for (const proj of cfg.projects.filter((x) => x.access === 'write' && (r.describe.projects.includes(x.id) || edit.op === 'account-upsert'))) {
+              if (edit.op === 'project-routes' || edit.op === 'project-account' || stateOf(instance(vars(), proj)).planned >= 0) {
+                flow.prepare(proj);
+                if (edit.op === 'project-routes' || edit.op === 'project-account') {
+                  try { await deps.applyToAgents(proj.id); }
+                  catch (error) { return send(res, 502, { error: 'Saved. Paperclip sync failed: ' + String(error) }); }
+                }
+              }
+            }
+          }
           return send(res, r.ok ? 200 : 422, r);
         }
         if (p === '/api/apply') {
@@ -378,6 +449,8 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
             const proj = cfg2.projects.find((x) => x.id === id)!;
             if (proj.access === 'read-only') steps.push('read-only project: no Paperclip project and no agents (watched from the console only)');
             else {
+              if (attaching) flow.prepare(proj);
+              else await flow.act(proj,'brief',{ brief: body.brief ?? '', gdd: body.gddText ?? '', reference: body.reference ?? '' });
               steps.push(...(await setupProject(deps.api, cfg2.studio, proj, vars())));
               steps.push(await deps.applyToAgents(id));
             }
@@ -389,19 +462,18 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
           const f = await fctx(); const project = f.projects.find((x) => x.id === body.project);
           if (!project) return send(res, 422, { error: 'unknown project' });
           try {
-            const r = await createIntakeIssue(deps.api, f.studio, f.rules, project, { department: String(body.department ?? ''), title: String(body.title ?? ''), description: typeof body.description === 'string' ? body.description : '', labels: Array.isArray(body.labels) ? body.labels.map(String) : [], priority: body.priority as 'low' | 'medium' | 'high' | 'critical' | undefined }, { report: { dataDir, actor: ACTOR } });
-            return send(res, 200, r);
+            const text = [body.title, body.description, body.priority, body.department].filter(Boolean).join('\n');
+            await flow.act(project, 'intent', { text });
+            return send(res, 202, { ok: true, queued: true });
           } catch (e) { return refused(res, e); }
         }
-        let t = /^\/api\/tasks\/([A-Za-z0-9-]{3,40})\/gate$/.exec(p);
+        let t = /^\/api\/agents\/([0-9a-f-]{36})\/(pause|resume|wakeup)$/.exec(p);
         if (t) {
-          const f = await fctx(); const project = f.projects.find((x) => x.id === body.project);
-          if (!project) return send(res, 422, { error: 'unknown project' });
-          return send(res, 200, await runGate(deps.api, f.rules, project, t[1]!, { apply: body.apply === true, report: { dataDir, actor: ACTOR } }));
-        }
-        t = /^\/api\/agents\/([0-9a-f-]{36})\/(pause|resume|wakeup)$/.exec(p);
-        if (t) {
-          const ag = await deps.api.request<{ name?: string; metadata?: { studio?: { project?: string } } }>('GET', `/agents/${t[1]}`);
+          const ag = await deps.api.request<{ name?: string; metadata?: { studio?: { project?: string; department?: string } } }>('GET', `/agents/${t[1]}`);
+          const project = config().projects.find((p) => p.id === ag.metadata?.studio?.project);
+          if (t[2] !== 'pause' && (!project || !flow.canWake(project, ag.metadata?.studio?.department))) {
+            return send(res, 409, { error: 'Start the project and activate this department first' });
+          }
           await deps.api.request('POST', `/agents/${t[1]}/${t[2]}`, t[2] === 'wakeup' ? { source: 'on_demand', reason: 'woken from the console' } : {});
           note(ag.metadata?.studio?.project ? [ag.metadata.studio.project] : [], { area: 'agent', action: `agent ${ag.name ?? t[1]} ${t[2] === 'pause' ? 'paused' : t[2] === 'resume' ? 'resumed' : 'woken up'}`, design: { status: 'n/a', note: '' } });
           return send(res, 200, { ok: true });
@@ -487,6 +559,10 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve); });
   port = (server.address() as { port: number }).port;
   allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+  const recover = () => { try { flow.restore(); } catch (err) { console.error('Flow restore', err); } };
+  recover();
+  const watchdog = setInterval(recover, 15000);
+  server.once('close', () => clearInterval(watchdog));
   return {
     server, token, port, origin: `http://127.0.0.1:${port}`,
     close: () => new Promise<void>((resolve) => { if (timer) clearInterval(timer); for (const c of clients) c.res.end(); server.close(() => resolve()); server.closeAllConnections?.(); }),

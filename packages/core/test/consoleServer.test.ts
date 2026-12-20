@@ -8,7 +8,7 @@ import { startConsole, type ConsoleHandle, type PaperclipApi } from '../src/inde
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'studio-console-'));
-const configDir = path.join(tmp, 'config');
+const configDir = path.join(tmp, 'studio', 'config');
 cpSync(path.resolve(here, '../../../config'), configDir, { recursive: true });
 // API-key accounts for the key-storing tests (the real registry ships none: keys are added by the user)
 appendFileSync(path.join(configDir, 'accounts.yaml'), '\n  claude-api-demo:\n    provider: claude\n    kind: api_key\n    label: demo\n    secretRef: DEMO_ANTHROPIC_KEY\n');
@@ -24,6 +24,8 @@ const api: PaperclipApi = {
     calls.push({ method, route, body });
     if (method === 'GET') {
       if (route === '/companies') return [{ id: CID, name: 'AI Game Studio' }] as T;
+      if (route === '/approvals/' + APPROVAL) return { payload: { kind: 'paid' } } as T;
+      if (route.startsWith('/approvals/')) return { payload: { kind: 'studio-l2-merge' } } as T;
       if (route.endsWith('/approvals')) return [{ id: APPROVAL, status: 'pending', createdAt: '2026-12-14T00:00:00Z', payload: { kind: 'studio-l2-merge', issueId: 'i1', issueIdentifier: 'AIG-9', title: 'Approve merge: AIG-9', summary: 'x', reasons: ['r'], changedPaths: ['design/gdd/a.md'], checks: { qa: 'pass', crossReview: 'approved' } } }] as T;
       if (route.endsWith('/secrets')) return secrets as T;
       return [] as T;
@@ -35,7 +37,13 @@ const api: PaperclipApi = {
 
 let c: ConsoleHandle;
 beforeAll(async () => {
-  c = await startConsole({ api, configDir, homeDir: 'C:\\Users\\QuyetNV', loginStates: async () => ({}), applyToAgents: async (p) => `applied ${p}` }, { port: 0, pollMs: 50 });
+  c = await startConsole({ api, configDir, modelCatalogs: async () => ({
+    'codex-main': { source:'cli', models:[
+      {id:'gpt-6.3-astra',label:'GPT-6.3-Astra',efforts:['low','high','xhigh']},
+      {id:'gpt-5.6-luna',label:'Luna',efforts:['low','medium','high']},
+    ] },
+    'antigravity-main': { source:'cli', models:[{id:'gemini-4-hydrogen-high',label:'Hydrogen',efforts:['medium','high']}] },
+  }), homeDir: 'C:\\Users\\QuyetNV', loginStates: async () => ({}), applyToAgents: async (p) => `applied ${p}` }, { port: 0, pollMs: 50 });
 });
 afterAll(async () => { await c.close(); rmSync(tmp, { recursive: true, force: true }); });
 
@@ -66,17 +74,58 @@ describe('console server security', () => {
 });
 
 describe('console server features', () => {
-  it('snapshot shows the pending card on the graph', async () => {
+  it('keeps internal L2 off the Client dashboard', async () => {
     const s = await (await fetch(c.origin + '/studio-api/snapshot?project=demo')).json() as { cards: { approvalId: string; issueIdentifier: string }[]; nodes: { id: string }[]; stats: { pendingCards: number } };
-    expect(s.cards[0]).toMatchObject({ approvalId: APPROVAL, issueIdentifier: 'AIG-9' });
-    expect(s.nodes.some((n) => n.id === `card:${APPROVAL}`)).toBe(true);
-    expect(s.stats.pendingCards).toBe(1);
+    expect(s.cards).toEqual([]);
+    expect(s.nodes.some((n) => n.id === `card:${APPROVAL}`)).toBe(false);
+    expect(s.stats.pendingCards).toBe(0);
+    expect((await post('/studio-api/approvals/' + CID + '/approve', {})).status).toBe(403);
   });
   it('approve and reject go to Paperclip with the note', async () => {
     expect((await post(`/studio-api/approvals/${APPROVAL}/approve`, { note: 'ok go' })).status).toBe(200);
     expect(calls.find((x) => x.route === `/approvals/${APPROVAL}/approve`)!.body).toEqual({ decisionNote: 'ok go' });
     expect((await post(`/studio-api/approvals/${APPROVAL}/reject`, {})).status).toBe(200);
     expect((await post(`/studio-api/approvals/not-a-uuid/approve`, {})).status).toBe(404);
+  });
+  it('stores a project brief and intent in the paused copy and rejects stale grants', async () => {
+    const project = 'sandbox';
+    const input = { brief: 'Build a puzzle game', gdd: 'Two turns', reference: 'Daylight' };
+    expect((await post('/studio-api/flow/brief', { project, ...input })).status).toBe(200);
+    expect(await (await fetch(c.origin + '/studio-api/flow/brief?project=sandbox')).json()).toEqual(input);
+    expect((await post('/studio-api/flow/intent', { project, text: 'Add hints' })).status).toBe(200);
+    expect((await post('/studio-api/flow/grant', { project, key: 'invalid' })).status).toBeGreaterThanOrEqual(400);
+    const s = await (await fetch(c.origin + '/studio-api/snapshot?project=sandbox')).json();
+    expect(s).toMatchObject({ flow: { running: false, ready: true, pendingCount: 1, chat: [{ who: 'Client', text: 'Add hints', pending:true }] } });
+    expect(calls.some((x) => x.method === 'POST' && x.route.endsWith('/issues'))).toBe(false);
+  }, 15000);
+  it('applies a cross-provider CTO route with fallback and rejects mismatched models', async () => {
+    const original = path.join(configDir, 'projects', 'sandbox.yaml');
+    const before = readFileSync(original, 'utf8');
+    const cto = { account: 'antigravity-main', model: 'gemini-4-hydrogen-high', effort: 'high', mode: 'active',
+      fallback: { account: 'codex-main', model: 'gpt-5.6-luna', effort: 'low' } };
+    const edit = { op: 'project-routes', project: 'sandbox', routes: { cto } };
+    expect((await post('/studio-api/config', { edit })).status).toBe(200);
+    const file = path.join(tmp, 'projects/_flows/sandbox/runtime.json');
+    expect(JSON.parse(readFileSync(file, 'utf8')).routes.cto).toMatchObject(cto);
+    expect(readFileSync(original, 'utf8')).toBe(before);
+    cto.model = 'gpt-5.6-luna';
+    expect((await post('/studio-api/config', { edit })).status).toBe(422);
+    expect(JSON.parse(readFileSync(file, 'utf8')).routes.cto.model).toEqual('gemini-4-hydrogen-high');
+  });
+  it('applies an account-discovered model outside the preset list and rejects invalid fallback effort', async () => {
+    const v = await (await fetch(c.origin + '/studio-api/accounts?refresh=1')).json() as { accounts: {id:string;catalog?:{models:{id:string}[]}}[] };
+    expect(v.accounts.find((a) => a.id === 'codex-main')?.catalog?.models[0]?.id).toBe('gpt-6.3-astra');
+    const cto = { account:'codex-main',model:'gpt-6.3-astra',effort:'xhigh',
+      fallback:{account:'antigravity-main',model:'gemini-4-hydrogen-high',effort:'medium'} };
+    const edit = {op:'project-routes',project:'sandbox',routes:{cto}};
+    expect((await post('/studio-api/config',{edit})).status).toBe(200);
+    const file = path.join(tmp, 'projects/_flows/sandbox/runtime.json');
+    expect(JSON.parse(readFileSync(file,'utf8')).routes.cto).toMatchObject(cto);
+    cto.fallback.effort='max';
+    expect((await post('/studio-api/config',{edit})).status).toBe(422);
+    cto.fallback.effort='medium'; cto.model='gpt-5.6-luna';
+    expect((await post('/studio-api/config',{edit})).status).toBe(422);
+    expect((await fetch(c.origin + '/studio-api/accounts')).status).toBe(200);
   });
   it('the SSE stream sends a snapshot first', async () => {
     const ctl = new AbortController();
@@ -106,11 +155,12 @@ describe('console server features', () => {
     expect(readFileSync(f, 'utf8')).toBe(before);
     const good = await post('/studio-api/config', { edit: { op: 'project-account', project: 'sandbox', key: 'claude:claude-opus-5-5', account: 'claude-api-demo' } });
     expect(good.status).toBe(200);
-    expect(readFileSync(f, 'utf8')).toMatch(/claude:claude-opus-5-5: claude-api-demo/);
+    expect(readFileSync(f, 'utf8')).toBe(before);
+    expect(readFileSync(path.resolve(tmp,'projects/_flows/sandbox/config/projects/sandbox.yaml'), 'utf8')).toMatch(/claude:claude-opus-5-5: claude-api-demo/);
   });
   it('accounts view lists every account with where it lives and who uses it', async () => {
     const v = await (await fetch(c.origin + '/studio-api/accounts')).json() as { accounts: { id: string; where: string }[]; projects: { id: string }[]; homeBase: string };
-    expect(v.accounts.map((a) => a.id)).toEqual(expect.arrayContaining(['claude-main', 'codex-main', 'local-tools']));
+    expect(v.accounts.map((a) => a.id)).toEqual(expect.arrayContaining(['claude-main', 'codex-main', 'antigravity-main']));
     expect(v.projects.map((p) => p.id)).toEqual(expect.arrayContaining(['demo', 'sandbox']));
     expect(v.homeBase).toBe('${DATA}\\accounts');
   });
