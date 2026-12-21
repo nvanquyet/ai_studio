@@ -21,7 +21,8 @@ export function createAuth(dataDir: string, now: () => number = Date.now) {
   const load = (): UserRow[] => { try { return JSON.parse(readFileSync(file, 'utf8')).users ?? []; } catch { return []; } };
   const save = (users: UserRow[]) => { mkdirSync(dataDir, { recursive: true }); writeFileSync(file, JSON.stringify({ users }, null, 2)); };
   const pub = (u: UserRow): PublicUser => ({ name: u.name, role: u.role, createdAt: u.createdAt });
-  const checkPw = (pw: string) => { if (typeof pw !== 'string' || pw.length < 8 || pw.length > 200) throw new Error('Password must be 8 to 200 characters.'); };
+  // An empty password makes a local account: sign-in by user name only. The console binds to 127.0.0.1, so only this PC reaches it.
+  const checkPw = (pw: string) => { if (typeof pw !== 'string' || (pw.length > 0 && pw.length < 8) || pw.length > 200) throw new Error('Password: leave it empty (local account, user name only) or use 8 to 200 characters.'); };
 
   function add(name: string, password: string, role: Role): PublicUser {
     if (!NAME.test(name)) throw new Error('User name: 2-32 letters, digits, dot, dash or underscore.');
@@ -29,7 +30,7 @@ export function createAuth(dataDir: string, now: () => number = Date.now) {
     const users = load();
     if (users.some((u) => u.name.toLowerCase() === name.toLowerCase())) throw new Error('That user already exists.');
     const salt = randomBytes(16).toString('hex');
-    const row: UserRow = { name, role, salt, hash: hashOf(password, salt), createdAt: new Date(now()).toISOString() };
+    const row: UserRow = { name, role, salt, hash: password ? hashOf(password, salt) : '', createdAt: new Date(now()).toISOString() };
     save([...users, row]); return pub(row);
   }
   return {
@@ -39,7 +40,7 @@ export function createAuth(dataDir: string, now: () => number = Date.now) {
     login(name: string, password: string, ip: string): { user: PublicUser; sid: string } | null {
       const f = fails.get(ip); if (f && f.until > now()) throw new Error('Too many attempts. Wait a minute.');
       const u = load().find((x) => x.name.toLowerCase() === String(name).toLowerCase());
-      const ok = u && typeof password === 'string' && (() => { const a = Buffer.from(hashOf(password, u.salt), 'hex'), b = Buffer.from(u.hash, 'hex'); return a.length === b.length && timingSafeEqual(a, b); })();
+      const ok = u && typeof password === 'string' && (u.hash === '' ? password === '' : password !== '') && (u.hash === '' || (() => { const a = Buffer.from(hashOf(password, u.salt), 'hex'), b = Buffer.from(u.hash, 'hex'); return a.length === b.length && timingSafeEqual(a, b); })());
       if (!ok) { const n = (f?.n ?? 0) + 1; fails.set(ip, { n, until: n >= 5 ? now() + 60_000 : 0 }); return null; }
       fails.delete(ip); return { user: pub(u!), sid: this.session(u!.name) };
     },

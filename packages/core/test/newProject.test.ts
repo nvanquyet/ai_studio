@@ -144,5 +144,13 @@ describe('auth', () => {
     a.remove('viewer1'); expect(a.list()).toHaveLength(1);
     expect(readFileSync(path.join(tmp, 'users.json'), 'utf8')).not.toContain('longpassword');
     a.logout(sid); expect(a.who(sid)).toBeNull();
+  });  it('a local account has no password: user name only, and a password is then refused', () => {
+    const a = createAuth(mkdtempSync(path.join(os.tmpdir(), 'au-local-')));
+    a.setup('local', '');
+    expect(a.login('local', '', 'ip')?.user.name).toBe('local');
+    expect(a.login('local', 'anything123', 'ip')).toBeNull();
+    a.add('withpw', 'longpassword', 'viewer');
+    expect(a.login('withpw', '', 'ip2')).toBeNull();
+    expect(() => a.add('short', 'abc', 'viewer')).toThrow(/8 to 200/);
   });
 });
