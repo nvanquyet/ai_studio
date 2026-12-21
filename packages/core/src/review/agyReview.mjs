@@ -35,9 +35,17 @@ export function parseReviewFiles(description) {
   return [...new Set(out.map((p) => p.trim()).filter(Boolean))];
 }
 
-/** Is `rel` a file the reviewer may read? Inside the repo, not a secret, not binary. Returns a reason when not. */
-export function checkReadable(root, rel) {
-  if (path.isAbsolute(rel)) return { ok: false, reason: 'absolute path: use a repo-relative path' };
+/**
+ * Is `rel` a file the reviewer may read? Inside the repo, not a secret, not binary. Returns a reason when not.
+ * `imageRoots`: folders outside the repo whose IMAGES may be opened by absolute path (art previews, mockups, screenshots).
+ */
+export function checkReadable(root, rel, imageRoots = []) {
+  if (path.isAbsolute(rel)) {
+    const abs = path.resolve(rel);
+    const inside = imageRoots.some((r) => { const b = path.relative(path.resolve(r), abs); return b && !b.startsWith('..') && !path.isAbsolute(b); });
+    if (inside && IMAGE_EXT.has(path.extname(abs).toLowerCase()) && !SECRET_NAME.test(abs)) return { ok: true, abs, rel: abs.split(path.sep).join('/'), image: true };
+    return { ok: false, reason: 'absolute path: use a repo-relative path' };
+  }
   const abs = path.resolve(root, rel);
   const back = path.relative(root, abs);
   if (back.startsWith('..') || path.isAbsolute(back)) return { ok: false, reason: 'outside the project repo' };
@@ -51,11 +59,11 @@ export function checkReadable(root, rel) {
  * Inline files into one text bundle within the limits. `read(abs)` returns the file text or null. Pure given `read`.
  * Nothing is dropped silently: every skipped or shortened file is reported so the reviewer can say it could not see it.
  */
-export function buildBundle(root, paths, read, limits = LIMITS, exists = () => true) {
+export function buildBundle(root, paths, read, limits = LIMITS, exists = () => true, imageRoots = []) {
   const included = []; const notInspected = []; const truncated = []; const images = [];
   let total = 0; let text = '';
   for (const rel of paths) {
-    const c = checkReadable(root, rel);
+    const c = checkReadable(root, rel, imageRoots);
     if (!c.ok) { notInspected.push({ path: rel, reason: c.reason }); continue; }
     if (c.image) { if (exists(c.abs)) images.push({ rel: c.rel, abs: c.abs }); else notInspected.push({ path: rel, reason: 'file not found' }); continue; }
     let body = read(c.abs);
@@ -75,20 +83,20 @@ export const RUBRIC = [
   'For each acceptance criterion: say MET, NOT MET or NOT VERIFIED, and quote the file and line or text that proves it.',
   'Evidence rule: a claim without evidence in the bundle (test output, simulation numbers, a screenshot you could inspect) is NOT VERIFIED, never MET.',
   'Images listed under "Images you must open" are evidence: open EACH with your read_file tool (one call per image, exact path) before judging, then say concretely what you see (shapes, colours, proportions, defects). Never describe an image you did not open: that criterion is NOT VERIFIED.',
-  'For visual work compare against the reference image given in the task: silhouette, proportions, palette, material, readability at card size. Name every deviation. Style drift, muddy contrast and unreadable suits or ranks are defects. If the story needs a screenshot or render and none was provided, the verdict cannot be PASS.',
+  'For visual work compare against the reference image given in the task: silhouette, proportions, palette, material, readability at the size the game shows it. Name every deviation. Style drift, muddy contrast and unreadable game information are defects. If the story needs a screenshot or render and none was provided, the verdict cannot be PASS.',
   'Check the work against the design text given in the bundle, not against what seems plausible.',
-  'If docs/unity-standards.md is in the bundle, every MUST rule in it is an acceptance criterion: name each violation. Generic or vague praise is forbidden; judge as a senior Unity lead, art director and player would.',
+  'Every MUST rule in the project rubric below (and in docs/unity-standards.md when it is in the bundle) is an acceptance criterion: name each violation. Generic or vague praise is forbidden; judge as a senior engine lead, art director and player would.',
   'Scope: items the task description or the CTO explicitly defers to a named later work package, and legacy code the diff does not touch, are out of scope; do not fail the work for them. Only judge what this diff changes.',
   'PRODUCT FIRST: judge the built product, not the paperwork. Compile and test results plus the screenshots or renders are the evidence. Never fail or raise concerns for document wording, missing narrative reports, evidence file formatting or log truncation when a passing test result and the needed screenshot or render exist. A diff that only changes documents gets VERDICT: PASS.',
   'End your answer with exactly one last line: VERDICT: PASS, VERDICT: CONCERNS or VERDICT: FAIL.',
   'PASS only if every criterion is MET with evidence you inspected. Any NOT VERIFIED means CONCERNS at best.',
 ].join('\n');
 
-export function buildPrompt({ title, description, bundle }) {
+export function buildPrompt({ title, description, bundle, rubric = '' }) {
   const skipped = bundle.notInspected.map((n) => `- ${n.path}: ${n.reason}`).join('\n') || '- none';
   const cut = bundle.truncated.map((p) => `- ${p}`).join('\n') || '- none';
   return [
-    RUBRIC, '', `# Task under review: ${title}`, '', String(description ?? '').trim(), '',
+    RUBRIC, ...(rubric.trim() ? ['', '# Project rubric (MUST rules of this game)', rubric.trim()] : []), '', `# Task under review: ${title}`, '', String(description ?? '').trim(), '',
     '# Images you must open with read_file (exact paths)', (bundle.images ?? []).map((i) => `- ${i.abs}  (${i.rel})`).join('\n') || '- none', '',
     '# Files NOT inspected (you must treat anything that depended on them as NOT VERIFIED)', skipped, '',
     '# Files cut short by the size limit', cut, '', '# Bundle', bundle.text || '(empty)',

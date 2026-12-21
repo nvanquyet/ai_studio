@@ -1,3 +1,4 @@
+import { layoutPaths } from './layout.js';
 import path from 'node:path';
 import type { ProjectConfig, StudioConfig } from './config.js';
 import type { PathVars } from './paths.js';
@@ -67,7 +68,9 @@ export function projectGuard(studio: StudioConfig, vars: PathVars): PathGuardOpt
 
 /** Parent folder of a project's per-task worktrees. One definition for setup, the console and the gate. */
 export function worktreeDirOf(project: ProjectConfig, vars: PathVars): string {
-  return project.worktreeDir ?? path.join(vars.PROJECTS, '_worktrees', project.id);
+  if (project.worktreeDir) return project.worktreeDir;
+  if (project.layout) return layoutPaths(project.layout).worktrees;
+  return path.join(vars.PROJECTS, '_worktrees', project.id);
 }
 
 /**
@@ -87,6 +90,12 @@ export function checkProject(project: ProjectConfig, studio: StudioConfig, vars:
     return out;
   }
   const out: string[] = [];
+  if (project.layout) {
+    const l = layoutPaths(project.layout);
+    if (canon(l.project) !== canon(project.repo)) out.push(`layout: repo must be ROOT/${project.layout.project} (${l.project}), not ${project.repo}`);
+    for (const p of g.protectedPaths ?? []) if (isInside(p, l.root)) out.push(`layout: ROOT is inside the studio's own files: ${p}`);
+    if (!g.allowedRoots.some((r) => isInside(r, l.root))) out.push(`layout: ROOT ${l.root} is not a declared workspace root (data/roots.yaml)`);
+  }
   const repo = checkWorkingDir(project.repo, g);
   if (!repo.ok) out.push(`repo: ${repo.reason}${studio.readOnlyReferences.some((r) => isInside(r, project.repo)) ? ' (set access: read-only to only watch it, or remove it from readOnlyReferences to let agents work on it)' : ''}`);
   const wt = worktreeDirOf(project, vars);

@@ -1,0 +1,6 @@
+{
+    "name": "{{NAMESPACE}}.Runtime",
+    "rootNamespace": "{{NAMESPACE}}",
+    "references": [],
+    "autoReferenced": true
+}

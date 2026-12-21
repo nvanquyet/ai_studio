@@ -158,6 +158,14 @@ export function departmentsForProfile(cfg: StudioConfig, profile: string): Depar
  *   <provider>             e.g. claude: claude-a1              (every department on that provider)
  * Values are account ids from accounts.yaml (subscription logins or API keys).
  */
+const layoutName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/, 'a plain folder name (letters, digits, space, dot, dash, underscore)');
+/** An MCP server the project's agents connect to. `start` (optional) is a command that launches it (the console's "Start MCP"). */
+export const mcpSchema = z.object({
+  name: z.string().min(1), url: z.string().optional(), command: z.string().optional(), args: z.array(z.string()).default([]),
+  start: z.string().optional(), note: z.string().optional(),
+});
+export type McpServer = z.infer<typeof mcpSchema>;
+
 export const projectSchema = z
   .object({
     version: z.literal(1),
@@ -183,7 +191,26 @@ export const projectSchema = z
     /** Engine version the project is pinned to (informational for agents, written into CLAUDE.md). */
     engineVersion: z.string().optional(),
     /** MCP servers the project's agents use (also written to the repo's .mcp.json). */
-    mcp: z.array(z.object({ name: z.string().min(1), url: z.string().optional(), command: z.string().optional(), args: z.array(z.string()).default([]) })).default([]),
+    mcp: z.array(mcpSchema).default([]),
+    /**
+     * Studio layout (flow v2): one ROOT folder per game holding the repo and the asset workspaces.
+     *   ROOT/<project>/          git repo (agents work in worktrees of it); <unity> is the Unity project inside it
+     *   ROOT/<modeling>/         Blender sources, exports and previews (3D, Animation)
+     *   ROOT/<uiux>/             UI mockups (Demo UI) and specs (Details)
+     *   ROOT/<screenshots>/      playthrough and task screenshots
+     *   ROOT/<reports>/          every step of the flow, readable history (CHANGES.md, history.jsonl, checks/, setup/, cto/, milestones/)
+     *   ROOT/.studio/            the studio's runtime for this game (flow copy, worktrees, local config): the only hidden folder
+     * Paths are folder names relative to `root`. See src/layout.ts.
+     */
+    layout: z.object({
+      root: z.string().min(1),
+      project: layoutName.default('Project'),
+      unity: layoutName.optional(),
+      modeling: layoutName.default('Modeling'),
+      uiux: layoutName.default('UI-UX'),
+      screenshots: layoutName.default('Screenshots'),
+      reports: layoutName.default('Reports'),
+    }).optional(),
     profile: z.string().default('lean'),
     build: z.object({ command: z.string().optional() }).default({}),
     test: z.object({ command: z.string().min(1) }),
@@ -209,6 +236,21 @@ export const projectSchema = z
       brief: z.string().default('design/MASTER_BRIEF.md'),
       gdd: z.string().default('design/gdd/00-imported.md'),
       reference: z.string().default('design/REFERENCE.md'),
+      /** Project-specific production method the CTO plans by (lanes, pipeline, slices). Missing file: the generic method in planner.ts. */
+      method: z.string().default('design/PRODUCTION_METHOD.md'),
+      /** Project-specific MUST rules the independent reviewer adds to its rubric. Optional. */
+      rubric: z.string().default('design/REVIEW_RUBRIC.md'),
+      /**
+       * Changes touching these paths run the QA test command; a change touching none of them skips it (art outside the engine, docs).
+       * Default: the Unity project folder when there is one (layout.unity, or a single UNITY_PROJECT_* folder in the repo), else everything.
+       */
+      testPaths: z.array(z.string()).optional(),
+      /** Push the base branch to origin after each merge. Off by default: the studio never pushes unless the project asks for it. */
+      push: z.boolean().default(false),
+      /** Agent runs (wake-ups) allowed per hour for the whole project. Stops a broken card or a stuck loop from draining quota. */
+      maxRunsPerHour: z.number().int().min(1).max(500).default(40),
+      /** Brief and GDD must contain the required sections before Start (strict), or only warn (warn). */
+      inputCheck: z.enum(['strict', 'warn']).default('warn'),
     }).optional(),
   });
 export type ProjectConfig = z.infer<typeof projectSchema>;

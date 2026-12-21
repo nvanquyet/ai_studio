@@ -1,0 +1,6 @@
+{
+    "name": "Studio.Runtime",
+    "rootNamespace": "Studio",
+    "references": [],
+    "autoReferenced": true
+}

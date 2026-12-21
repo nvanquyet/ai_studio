@@ -7,6 +7,7 @@ import type { ProjectConfig, Route, StudioConfig } from '../config.js';
 import type { ApprovalRules } from '../classifier.js';
 import { isInside, worktreeDirOf } from '../pathGuard.js';
 import type { PathVars } from '../paths.js';
+import { flowDirOf, reportsDirOf } from '../layout.js';
 
 export const briefSchema = z.object({
   brief: z.string().max(900000), gdd: z.string().max(900000), reference: z.string().max(900000).default(''),
@@ -17,6 +18,8 @@ export interface Runtime {
   routes: Record<string, Route>; worktrees: string; projectsRoot: string; api: string;
   /** The studio's ${DATA} folder: the web console reads CHANGES.md from here. */
   data?: string;
+  /** ROOT/Reports of a studio-layout game: every step of the flow is written here. */
+  reports?: string;
 }
 export type Message = { id: string; at: string; text: string; revision?: number };
 export interface Control {
@@ -28,6 +31,10 @@ export type Evidence = {
   checks?: { digest: string; review?: string; test?: string; cto?: string };
   direction?: { revision: number; text: string; sent?: boolean; priorHead?: string };
   runs?: number; parkedAt?: number; recovery?: string; retries?: number; lastRun?: string; error?: string; retryAt?: number; frozen?: number; reviewFails?: number;
+  /** Same error N times in a row on this card (guards.ts). */
+  streak?: { key: string; count: number };
+  /** Why the card is parked (shown in the console and Reports/ops). */
+  parkedWhy?: string;
 };
 export interface State {
   phase: number; planned: number; responses: Message[]; issued: Record<string, string>;
@@ -36,6 +43,16 @@ export interface State {
   seen?: string[]; synced?: string; suspended?: string[]; attempted?: number;
   gate?: { key: string; title: string }; finished?: boolean;
   focus?: string[]; milestone?: { at: number; head: string; ok: boolean; text: string }; reviewed: number[];
+  /** Accounts taken out by a "down" error (CLI missing, signed out): account -> reason. Their time is in `quota`. */
+  down?: Record<string, string>;
+  /** Wake-up times of the last hour (the hourly run budget). */
+  runLog?: number[];
+  /** Runs a backlog item used on cards that were reset and re-issued: item id -> runs. */
+  carry?: Record<string, number>;
+  /** Same project-level error N times in a row (guards.ts); trips the auto-pause. */
+  streak?: { key: string; count: number };
+  /** Set when the dispatcher paused the project itself: the reason. Cleared by the next Start. */
+  autoPaused?: string;
 }
 export const emptyState = (): State => ({
   phase: 0, planned: -1, responses: [], issued: {}, tasks: {}, quota: {}, tokens: {}, log: [], reviewed: [],
@@ -56,9 +73,9 @@ export function control(dir: string, id: string): Control {
 }
 export const stateOf = (dir: string) => read(path.join(dir, 'state.json'), emptyState());
 export const hash = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
-export const instance = (vars: PathVars, p: ProjectConfig) => path.join(vars.PROJECTS, '_flows', p.id);
+export const instance = (vars: PathVars, p: ProjectConfig) => flowDirOf(p, vars.PROJECTS);
 export function runtimePaths(vars: PathVars, project: ProjectConfig) {
-  return { worktrees: worktreeDirOf(project, vars), projectsRoot: vars.PROJECTS, data: vars.DATA };
+  return { worktrees: worktreeDirOf(project, vars), projectsRoot: vars.PROJECTS, data: vars.DATA, ...(reportsDirOf(project) ? { reports: reportsDirOf(project)! } : {}) };
 }
 export function safeFile(root: string, rel: string) {
   const file = path.resolve(root, rel);

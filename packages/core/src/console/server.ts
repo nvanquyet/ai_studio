@@ -25,6 +25,12 @@ import { ENGINES, attachProject, createProjectFiles, inspectRepo, type AttachPro
 import { usageView } from './features.js';
 import { HOME_ENV, defaultSessionDir, isDefaultSession } from '../accounts.js';
 import { setupProject } from '../seed/projectSetup.js';
+import { checkInput } from '../agency/inputCheck.js';
+import { initLayout, UNITY_PACKAGES, type LayoutInitSpec } from '../studioLayout/scaffold.js';
+import { MCP_PRESETS, mcpStatus, startMcp } from '../studioLayout/mcp.js';
+import { installedEditors, setupUnity } from '../studioLayout/unity.js';
+import { LAYOUT_GUIDE, layoutPaths } from '../layout.js';
+import { randomUUID } from 'node:crypto';
 import { studioDataFor } from '../ops/studioData.js';
 import { seedProjectRoutines } from '../routines/routines.js';
 import { exportAudit, auditFile, auditStatus, listBackups, runBackup } from '../ops/jobs.js';
@@ -96,8 +102,21 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
   }
   const list = async <T>(route: string, key?: string): Promise<T[]> => { try { return asList<T>(await deps.api.request('GET', route), key); } catch { return []; } };
 
+  // Long host jobs (Unity project creation takes minutes): started by POST, polled by GET /api/jobs/<id>.
+  const jobs = new Map<string, { id: string; kind: string; project: string; done: boolean; ok: boolean | null; lines: string[]; report: string; at: string }>();
+  const startJob = (kind: string, project: string, work: (line: (l: string) => void) => Promise<{ ok: boolean; report: string }>) => {
+    const running = [...jobs.values()].find((j) => !j.done && j.project === project);
+    if (running) return running;
+    const job = { id: randomUUID(), kind, project, done: false, ok: null as boolean | null, lines: [] as string[], report: '', at: new Date().toISOString() };
+    jobs.set(job.id, job);
+    const line = (l: string) => { job.lines.push(l); if (job.lines.length > 400) job.lines.splice(0, job.lines.length - 400); };
+    work(line).then((r) => { job.ok = r.ok; job.report = r.report; }, (e) => { job.ok = false; line('FAILED: ' + (e instanceof Error ? e.message : String(e))); })
+      .finally(() => { job.done = true; note([project], { area: 'project', action: kind + (job.ok ? ' done' : ' failed'), details: job.lines.slice(-8) }); });
+    return job;
+  };
+
   const balances = quotaReader();
-  const flow = agency(deps, config, company);
+  const flow = agency(deps, config, company, () => refreshLogin());
   async function collect(projectId: string | null): Promise<Snapshot & { error?: string; flow?: unknown; usage?: unknown; balances?: unknown }> {
     const cfg = config();
     const project = cfg.projects.find((p) => p.id === projectId) ?? cfg.projects[0] ?? null;
@@ -210,7 +229,7 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
   }, pollMs); };
 
   const html = () => readFileSync(path.join(WEB, 'index.html'), 'utf8').replace('__CONSOLE_TOKEN__', token);
-  const STATIC: Record<string, string> = { '/workspace.js': 'text/javascript; charset=utf-8', '/app.js': 'text/javascript; charset=utf-8', '/style.css': 'text/css; charset=utf-8', '/render.js': 'text/javascript; charset=utf-8', '/accounts.js': 'text/javascript; charset=utf-8', '/dom.js': 'text/javascript; charset=utf-8', '/tabs.js': 'text/javascript; charset=utf-8', '/viewers.js': 'text/javascript; charset=utf-8', '/pages.js': 'text/javascript; charset=utf-8', '/shell.css': 'text/css; charset=utf-8', '/login.js': 'text/javascript; charset=utf-8' };
+  const STATIC: Record<string, string> = { '/workspace.js': 'text/javascript; charset=utf-8', '/app.js': 'text/javascript; charset=utf-8', '/style.css': 'text/css; charset=utf-8', '/render.js': 'text/javascript; charset=utf-8', '/accounts.js': 'text/javascript; charset=utf-8', '/dom.js': 'text/javascript; charset=utf-8', '/tabs.js': 'text/javascript; charset=utf-8', '/viewers.js': 'text/javascript; charset=utf-8', '/pages.js': 'text/javascript; charset=utf-8', '/layout.js': 'text/javascript; charset=utf-8', '/shell.css': 'text/css; charset=utf-8', '/login.js': 'text/javascript; charset=utf-8' };
 
   // ---- one web, one port: everything that is not the console is Paperclip's own UI/API, proxied from here ----
   // Console: pages under /studio/, its API under /studio-api/. Paperclip: every other path (its UI at "/", its API at "/api", its WebSocket).
@@ -306,6 +325,15 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
           return void res.end(readFileSync(file.abs));
         }
         if (p === '/api/me') return send(res, 200, { user: me, auth: !!auth });
+        if (p === '/api/layout/options') return send(res, 200, { editors: installedEditors(), packages: UNITY_PACKAGES, mcp: MCP_PRESETS.map((m) => ({ id: m.id, label: m.label, note: m.note ?? '' })), roots: vars().roots, guide: LAYOUT_GUIDE });
+        let j = /^\/api\/jobs\/([0-9a-f-]{36})$/.exec(p);
+        if (j) { const job = jobs.get(j[1]!); return job ? send(res, 200, job) : send(res, 404, { error: 'unknown job' }); }
+        j = /^\/api\/projects\/([a-z][a-z0-9-]{1,31})\/mcp$/.exec(p);
+        if (j) {
+          const proj = config().projects.find((x) => x.id === j![1]);
+          if (!proj) return send(res, 404, { error: 'unknown project' });
+          return send(res, 200, { servers: await mcpStatus(proj.mcp) });
+        }
         if (p === '/api/users') return me?.role === 'owner' && auth ? send(res, 200, { users: auth.list() }) : send(res, 403, { error: 'owners only' });
         if (p === '/api/engines') return send(res, 200, { engines: ENGINES.map((e) => ({ ...e, testCommand: e.testCommand(e.versions[0] ?? '') })), profiles: Object.keys(config().studio.profiles), roots: { projects: vars().PROJECTS, ...vars().roots } });
         if (p === '/api/usage') return send(res, 200, await usageView(await fctx(), url.searchParams.get('project') ?? undefined));
@@ -344,6 +372,41 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
         if (!writeOk(req)) return send(res, 403, { error: 'missing or wrong console token / origin' });
         const body = (await readBody(req)) as Record<string, unknown>;
 
+        if (p === '/api/flow/check') {
+          const project = config().projects.find((x) => x.id === body.project);
+          if (!project) return send(res, 422, { error: 'unknown project' });
+          try { return send(res, 200, await flow.check(project)); } catch (error) { return refused(res, error); }
+        }
+        if (p === '/api/layout/input-check') return send(res, 200, checkInput({ brief: String(body.brief ?? ''), gdd: String(body.gdd ?? '') }));
+        if (p === '/api/layout/init') {
+          // Step 1 of a studio-layout game: ROOT tree, Project repo (docs, design, skills, agents, MCP), config in ROOT/.studio, Paperclip project.
+          let made; const steps: string[] = [];
+          try {
+            const v = vars();
+            made = initLayout(body as unknown as LayoutInitSpec, { configDir: deps.configDir, studio: config().studio, vars: v, saveRoot: (name, dir) => pathVarsFor(deps.configDir, process.env, saveRoot(v.DATA, name, dir)) });
+            steps.push(...made.lines);
+          } catch (e) { return send(res, 422, { error: e instanceof Error ? e.message : String(e) }); }
+          try {
+            const cfg2 = config();
+            const proj = cfg2.projects.find((x) => x.id === made.id)!;
+            if (body.brief || body.gdd) await flow.act(proj, 'brief', { brief: body.brief ?? '', gdd: body.gdd ?? '', reference: body.reference ?? '' });
+            else flow.prepare(proj);
+            steps.push(...(await setupProject(deps.api, cfg2.studio, proj, vars())));
+            steps.push(await deps.applyToAgents(made.id));
+          } catch (e) { steps.push('Paperclip step did not finish: ' + (e instanceof Error ? e.message : String(e)) + ' (the layout exists; press Apply on the project page to retry)'); }
+          note([made.id], { area: 'project', action: 'studio layout created at ' + made.root, details: steps.slice(-12), design: { status: 'n/a', note: 'new game' } });
+          return send(res, 200, { ok: true, id: made.id, root: made.root, steps, report: made.report });
+        }
+        let lm = /^\/api\/projects\/([a-z][a-z0-9-]{1,31})\/(unity|mcp\/start)$/.exec(p);
+        if (lm) {
+          const proj = config().projects.find((x) => x.id === lm![1]);
+          if (!proj) return send(res, 404, { error: 'unknown project' });
+          if (!proj.layout || proj.access !== 'write') return send(res, 422, { error: 'only writable studio-layout projects' });
+          if (lm[2] === 'mcp/start') { const lines = startMcp(proj.mcp, proj.repo); note([proj.id], { area: 'project', action: 'MCP servers started', details: lines }); return send(res, 200, { lines }); }
+          if (flow.isRunning(proj)) return send(res, 409, { error: 'Pause the flow before re-creating the Unity project' });
+          const job = startJob('Unity project setup', proj.id, (line) => setupUnity(proj, { configDir: deps.configDir, dataDir, onLine: line }));
+          return send(res, 202, { job: job.id, root: layoutPaths(proj.layout).root });
+        }
         if (p.startsWith('/api/flow/')) {
           const project = config().projects.find((x) => x.id === body.project);
           if (!project) return send(res, 422, { error: 'unknown project' });

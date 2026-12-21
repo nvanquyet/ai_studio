@@ -1,5 +1,6 @@
 import { h, clear, post, get, toast } from './dom.js';
 import { renderTaskDetail } from './tabs.js';
+import { layoutPanel, renderChecks } from './layout.js';
 
 const time = (iso) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const tag = (s) => h('span', { class: 'tag ' + (['running','merged','done'].includes(s) ? 'ok' : ['blocked','error','quota'].includes(s) ? 'bad' : 'mut') }, s.replaceAll('_',' '));
@@ -98,7 +99,7 @@ export function workspace(el, snap, go) {
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.isComposing) { event.preventDefault(); send.click(); }
     });
     const slot = (id) => h('div', { id });
-    el.append(slot('overviewTitle'),slot('meters'),slot('clientGate'),
+    el.append(slot('overviewTitle'),slot('meters'),slot('clientGate'),slot('checkResult'),slot('layoutBox'),
       h('div', { class: 'projectGrid' },
         h('div', {}, slot('roadmap'),slot('inspect'),slot('teamLive')),
         h('div', {}, h('section', { class: 'panel chat' }, h('h3', {}, 'CTO Agent'),slot('messages'),input,send,slot('chatHint')),slot('resources'),slot('events'))));
@@ -114,11 +115,23 @@ export function workspace(el, snap, go) {
     action.disabled = false;
   } }, f.running ? 'Pause' : f.ready ? 'Start' : 'Add brief');
   fill('overviewTitle', h('div', { class: 'spread projectTitle' }, h('div', {}, label('Phase ' + f.phase + ' / 5 · ' + (f.finished ? 'Release ready' : f.running ? 'Running' : 'Paused')), h('h2', {}, snap.project.name)),
-    h('div', { class: 'actions' }, h('button', { onclick: () => go('brief') }, 'Brief & references'), h('button', { onclick: () => go('accounts') }, 'Configure team'), action)));
+    h('div', { class: 'actions' }, h('button', { onclick: () => go('brief') }, 'Brief & references'), h('button', { onclick: () => go('accounts') }, 'Configure team'),
+      f.readOnly ? null : h('button', { onclick: async (ev) => {
+        ev.target.disabled = true;
+        try { const box = h('section', { class: 'panel' }); renderChecks(box, await post('/studio-api/flow/check', { project })); fill('checkResult', box); }
+        catch (e) { toast(e.message, true); }
+        ev.target.disabled = false;
+      } }, 'Check'), action)));
+  // The layout panel keeps its own state (Unity job log): built once per project, not on every snapshot.
+  const lb = el.querySelector('#layoutBox');
+  if (f.layout && !f.readOnly && lb.dataset.project !== project) { lb.dataset.project = project; fill('layoutBox', layoutPanel(project, f.layout)); }
   fill('meters', meter('Overall · to ship', f.overall, '5 production phases · equal weight'),
     meter(phase ? 'Phase ' + f.phase : 'Phase 0 · Intake', phase?.percent, phase ? phase.done + ' of ' + phase.total + ' merged' : f.ready ? 'Brief and GDD loaded' : 'Waiting for project input'),
     meter('Issued batch', f.tasks.length ? Math.round(done / f.tasks.length * 1000) / 10 : null, done + ' of ' + f.tasks.length + ' issues done'));
-  fill('clientGate', f.error && h('p', { class: 'notice' }, f.error),
+  fill('clientGate', f.autoPaused && h('p', { class: 'notice' }, 'Auto-paused by the loop breaker: ' + f.autoPaused + ' · fix the cause, then Check and Start.'),
+    (f.parked ?? []).length ? h('div', { class: 'notice' }, h('b', {}, 'Parked cards (no more runs until you send a message): '), f.parked.map((x) => h('div', { class: 'small' }, x.identifier + ' · ' + x.why))) : null,
+    Object.keys(f.down ?? {}).length ? h('p', { class: 'notice' }, 'Accounts out: ' + Object.entries(f.down).map(([a, w]) => a + ' (' + w + ')').join(', ')) : null,
+    f.error && h('p', { class: 'notice' }, f.error),
     f.gate && h('div', { class: 'notice spread' }, f.gate.title, h('button', { onclick: async () => {
       if (confirm('Authorize this action? ' + f.gate.title)) await act(project,'grant',{ key: f.gate.key });
     } }, 'Authorize'), h('button', { onclick: () => act(project,'pause') }, 'Pause')));

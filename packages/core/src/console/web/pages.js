@@ -1,5 +1,6 @@
 // Pages: New project wizard, Usage & budget, Users & access.
 import { upload } from './workspace.js';
+import { renderLayoutWizard } from './layout.js';
 import { h, clear, get, post, toast } from './dom.js';
 
 const usd = (n) => '$' + (n ?? 0).toFixed(n >= 100 ? 0 : 2);
@@ -25,8 +26,10 @@ export async function renderNewProject(el, { onCreated }) {
     el.append(h('div', { class: 'pagehead' }, h('div', {}, h('h2', {}, 'New project'), h('p', {}, 'A project is one game: its own repo, agents, tasks, budget and dashboard. The repo can live anywhere on this PC; the studio only coordinates it.'))));
     el.append(h('div', { class: 'choices', style: 'margin-bottom:12px' },
       h('div', { class: 'choice' + (s.mode === 'create' ? ' on' : ''), onclick: () => { s.mode = 'create'; draw(); } }, h('b', {}, 'Create a new repo'), h('small', {}, 'scaffold + git init')),
+      h('div', { class: 'choice' + (s.mode === 'layout' ? ' on' : ''), onclick: () => { s.mode = 'layout'; draw(); } }, h('b', {}, 'Studio layout (Unity)'), h('small', {}, 'ROOT/{Project, Modeling, UI-UX, Screenshots, Reports}; recommended')),
       h('div', { class: 'choice' + (s.mode === 'attach' ? ' on' : ''), onclick: () => { s.mode = 'attach'; draw(); } }, h('b', {}, 'Attach an existing folder'), h('small', {}, 'a game you already have; nothing is written into it'))));
     if (s.mode === 'attach') { el.append(h('div', { class: 'panel' }, attach())); return; }
+    if (s.mode === 'layout') { const box = h('div'); el.append(box); renderLayoutWizard(box, { onCreated }); return; }
     el.append(h('div', { class: 'steps' }, STEPS.map((t, i) => h('span', { class: i === s.step ? 'on' : '' }, `${i + 1}. ${t}`))));
     const body = [basics, engine, docs, review][s.step]();
     el.append(h('div', { class: 'panel' }, body));
@@ -198,7 +201,7 @@ export async function renderUsers(el, me) {
   el.append(h('div', { class: 'pagehead' }, h('div', {}, h('h2', {}, 'Users & access'), h('p', {}, 'Who can open this studio. Owners change things; viewers only look.'))));
   if (!me || me.role !== 'owner') return el.append(h('p', { class: 'muted' }, 'Only owners can manage users.'));
   let users = []; try { users = (await get('/studio-api/users')).users; } catch (e) { return el.append(h('p', { class: 'muted' }, e.message)); }
-  const name = h('input', { placeholder: 'user name' }), pw = h('input', { type: 'password', placeholder: 'password (8+ characters)', autocomplete: 'new-password' });
+  const name = h('input', { placeholder: 'user name' }), pw = h('input', { type: 'password', placeholder: 'password (8+ characters, empty = user name only)', autocomplete: 'new-password' });
   const role = h('select', {}, h('option', { value: 'viewer' }, 'viewer (read only)'), h('option', { value: 'owner' }, 'owner (full control)'));
   el.append(h('div', { class: 'panel' }, h('table', {}, h('thead', {}, h('tr', {}, ['User', 'Role', 'Created', ''].map((x) => h('th', {}, x)))),
     h('tbody', {}, users.map((u) => h('tr', {}, h('td', {}, h('b', {}, u.name)), h('td', {}, h('span', { class: 'tag ' + (u.role === 'owner' ? 'warn' : '') }, u.role)), h('td', { class: 'muted' }, new Date(u.createdAt).toLocaleDateString()),

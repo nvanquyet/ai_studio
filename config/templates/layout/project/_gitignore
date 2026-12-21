@@ -1,0 +1,30 @@
+# Unity (project in {{UNITY}}/)
+{{UNITY}}/[Ll]ibrary/
+{{UNITY}}/[Tt]emp/
+{{UNITY}}/[Oo]bj/
+{{UNITY}}/[Bb]uild/
+{{UNITY}}/[Bb]uilds/
+{{UNITY}}/[Ll]ogs/
+{{UNITY}}/[Uu]ser[Ss]ettings/
+{{UNITY}}/MemoryCaptures/
+{{UNITY}}/*.csproj
+{{UNITY}}/*.sln
+{{UNITY}}/*.slnx
+{{UNITY}}/.vs/
+{{UNITY}}/.idea/
+{{UNITY}}/*.pidb.meta
+{{UNITY}}/*.pdb.meta
+{{UNITY}}/*.mdb.meta
+{{UNITY}}/sysinfo.txt
+{{UNITY}}/crashlytics-build.properties
+{{UNITY}}/TestResults*.xml
+# Agent runtimes and secrets
+.paperclip/
+.paperclip-*
+.codex/
+.claude/settings.local.json
+.env
+*.key
+# OS
+Thumbs.db
+.DS_Store

@@ -45,8 +45,16 @@ Always refused, whatever the roots (`pathGuard.ts`):
 
 To only watch a folder (no git needed), choose **Watch only** (`access: read-only`).
 
+## Studio layout games (flow v2)
+A new Unity game is best created as a studio layout: one ROOT folder holding `Project/` (the repo), `Modeling/`, `UI-UX/`,
+`Screenshots/`, `Reports/` and `.studio/` (its config and frozen engine copy). ROOT is registered as the workspace root
+`ROOT:<id>`, so the project config (`ROOT/.studio/_flows/<id>/config/projects/<id>.yaml`) uses `${ROOT:<id>}` and moves with the
+folder. Steps and rules: [FLOW-V2.md](FLOW-V2.md).
+
 ## Command line
 ```
+pnpm layout init --root <dir> --name "<Game>" --unity-version <ver>   studio layout (flow v2), step 1
+pnpm layout unity <id> | mcp <id> [--start] | check <id>              steps 2, 3 and the preflight
 pnpm validate-config                         path problems per project
 pnpm setup-project -- --project <id>         Paperclip project + worktree folder (attached repos must already be git repos)
 pnpm seed -- --project <id>                  agents (none for read-only projects)

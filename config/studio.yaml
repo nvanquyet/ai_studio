@@ -327,6 +327,16 @@ departments:
 
 # Which departments are on for a project. A project picks one profile (config/projects/*.yaml).
 profiles:
+  # Flow v2 default: only lanes that produce the game (code, art, animation, import, QA, independent review).
+  # No PMO / design / chief-of-staff: the CTO plans, the client owns the GDD, so nobody is paid to write documents.
+  build:
+    - engineering
+    - cross-review
+    - qa
+    - art-2d
+    - art-3d
+    - animation
+    - tech-art
   production:
     - pmo
     - design

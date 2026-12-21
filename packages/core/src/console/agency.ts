@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { appendFileSync, existsSync } from 'node:fs';
+import type { LoginState } from '../accountsStatus.js';
+import { preflight, preflightMarkdown, type PreflightIo, type PreflightReport } from '../agency/preflight.js';
+import { writeStepReport } from '../ops/changeReport.js';
+import { machineIo } from '../studioLayout/machine.js';
 import path from 'node:path';
 import { routesFor, isActive } from '../accounts.js';
 import { type ProjectConfig } from '../config.js';
@@ -15,7 +19,7 @@ import { completed, progress, type Item } from '../agency/roadmap.js';
 import type { ConsoleDeps } from './server.js';
 import type { RawAgent, RawIssue } from './model.js';
 
-export function agency(deps: ConsoleDeps, config: () => LoadedConfig, company: () => Promise<string>) {
+export function agency(deps: ConsoleDeps, config: () => LoadedConfig, company: () => Promise<string>, logins: () => Promise<Record<string, LoginState>> = async () => ({})) {
   const vars = () => pathVarsFor(deps.configDir);
   const api = (deps.paperclipOrigin ?? 'http://127.0.0.1:3100') + '/api';
   const root = (p: ProjectConfig) => instance(vars(), p);
@@ -39,6 +43,18 @@ export function agency(deps: ConsoleDeps, config: () => LoadedConfig, company: (
       if (c.running && (!s.finished || c.revision !== s.planned)) launch(dir);
     }
   };
+  async function io(p: ProjectConfig): Promise<PreflightIo> {
+    const states = await logins().catch(() => ({} as Record<string, LoginState>));
+    return machineIo(p, { logins: states, paperclip: async () => { try { await deps.api.request('GET', '/health'); return true; } catch { return false; } } });
+  }
+  /** Run every check, write ROOT/Reports/checks/<time>-preflight.md, return the list (the console shows it; Start refuses on errors). */
+  async function check(p: ProjectConfig): Promise<PreflightReport & { report: string }> {
+    const dir = prepare(p);
+    const r = await preflight(p, config(), vars(), readBrief(dir, p), await io(p), Math.max(1, stateOf(dir).phase));
+    let report = '';
+    try { report = writeStepReport(vars().DATA, p.id, 'checks', 'Preflight ' + (r.ok ? 'READY' : 'BLOCKED'), preflightMarkdown(r)); } catch { /* reporting never blocks */ }
+    return { ...r, report };
+  }
   async function act(p: ProjectConfig, action: string, body: Record<string, unknown>) {
     const dir = prepare(p);
     const c = control(dir, p.id);
@@ -76,6 +92,9 @@ export function agency(deps: ConsoleDeps, config: () => LoadedConfig, company: (
       if (other) throw Error('Pause ' + other.name + ' before starting this project');
       const input = readBrief(dir, p);
       if (!input.brief.trim() || !input.gdd.trim()) throw Error('Please provide the Master Prompt and GDD');
+      // Preflight: refuse to start a flow that would only spin (no editor, no login, missing GDD sections, dirty repo...).
+      const ready = await check(p);
+      if (!ready.ok) throw Error('Check failed, fix these before Start:\n' + ready.errors.map((e) => '- ' + e.group + ' / ' + e.label + ': ' + e.detail + (e.fix ? ' -> ' + e.fix : '')).join('\n'));
       starting.add(p.id);
       try {
         atomic(path.join(dir, 'input.json'), input);
@@ -96,6 +115,9 @@ export function agency(deps: ConsoleDeps, config: () => LoadedConfig, company: (
         }
         if (!starting.has(p.id) || control(dir,p.id).revision !== c.revision) throw Error('Start interrupted');
         c.running = true;
+        // A Start by the Client clears an automatic pause (loop breaker): the Client has seen the reason and decided to continue.
+        const st = stateOf(dir);
+        if (st.autoPaused) { st.autoPaused = undefined; st.streak = undefined; atomic(path.join(dir, 'state.json'), st); }
       } finally { starting.delete(p.id); }
     } else throw Error('Unknown flow action');
     atomic(file, c);
@@ -118,7 +140,9 @@ export function agency(deps: ConsoleDeps, config: () => LoadedConfig, company: (
     return {
       running: c.running && !s.finished, readOnly: p.access === 'read-only', phase: s.phase, finished: s.finished,
       pending: c.revision !== s.planned, pendingCount: c.messages.filter((x) => (x.revision ?? c.revision) > s.planned).length, busy: s.busy, error: s.error, gate: s.gate, log: s.log.slice(-20), chat,
-      quota: s.quota, tokens: s.tokens, nodes, ...progress(items, s), ready: !!(input.brief.trim() && input.gdd.trim()),
+      quota: s.quota, tokens: s.tokens, nodes, autoPaused: s.autoPaused ?? null, down: s.down ?? {},
+      parked: Object.values(s.tasks).filter((e) => e.parkedAt !== undefined && !e.merged).map((e) => ({ identifier: e.identifier, why: e.parkedWhy ?? e.error?.slice(0, 300) ?? '' })),
+      layout: p.layout ? { root: p.layout.root, unity: p.layout.unity ?? null } : null, ...progress(items, s), ready: !!(input.brief.trim() && input.gdd.trim()),
       roles: Object.entries(routes).map(([role,t]) => ({ role, account: t.account, model: t.model,
         active: isActive(t, Math.max(1,s.phase)), fallback: t.fallback?.account })),
       tasks: issues.map((i) => ({ id: i.id, identifier: i.identifier, title: i.title, status: i.status, updated: i.updatedAt, error: s.tasks[i.id]?.error })),
@@ -133,5 +157,6 @@ export function agency(deps: ConsoleDeps, config: () => LoadedConfig, company: (
     return !!target && !s.finished && isActive(target,Math.max(1,s.phase)) &&
       cfg.accounts.accounts[target.account]?.kind !== 'api_key' && !(s.quota[target.account]! > Date.now());
   }
-  return { status, prepare, restore, act, canWake, brief: (p: ProjectConfig) => readBrief(root(p),p) };
+  const isRunning = (p: ProjectConfig) => existsSync(path.join(root(p), 'engine.json')) && control(root(p), p.id).running && !stateOf(root(p)).finished;
+  return { status, prepare, restore, act, canWake, check, isRunning, brief: (p: ProjectConfig) => readBrief(root(p),p) };
 }

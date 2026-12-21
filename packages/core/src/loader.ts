@@ -1,3 +1,5 @@
+import { setReportDir } from './ops/changeReport.js';
+import { reportsDirOf } from './layout.js';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parse } from 'yaml';
@@ -47,6 +49,7 @@ export function loadConfig(configDir: string, readdir: (d: string) => string[], 
       if (id !== p.id) throw Error('File name must match project id');
       if (!(p.profile in studio.profiles)) throw new Error(`project "${p.id}" uses unknown profile "${p.profile}"`);
       projects.push(p);
+      setReportDir(p.id, reportsDirOf(p));
     } catch (e) { projectErrors.push({ file, id, message: e instanceof Error ? e.message : String(e) }); }
   }
   const accounts = loadYaml(path.join(configDir, 'accounts.yaml'), accountsSchema, vars);

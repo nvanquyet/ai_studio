@@ -16,8 +16,16 @@ export interface ChangeEntry {
 }
 
 export const COMPANY_REPORT = '_company';
-/** `dataDir` is the studio's data folder (${DATA}): reports live in ${DATA}\reports\<project>\CHANGES.md. */
-export const reportPath = (dataDir: string, project: string) => path.join(dataDir, 'reports', project, 'CHANGES.md');
+/**
+ * Projects whose reports live in their own folder (ROOT/Reports of a studio-layout game). Registered by the loader and by the
+ * dispatcher from its runtime; every other project uses ${DATA}\reports\<project>.
+ */
+const reportDirs = new Map<string, string>();
+export function setReportDir(project: string, dir: string | null): void { if (dir) reportDirs.set(project, dir); else reportDirs.delete(project); }
+/** Folder holding a project's CHANGES.md, history.jsonl and step files. */
+export const reportDir = (dataDir: string, project: string) => reportDirs.get(project) ?? path.join(dataDir, 'reports', project);
+/** `dataDir` is the studio's data folder (${DATA}): reports live in ${DATA}\reports\<project>\CHANGES.md, or ROOT/Reports/CHANGES.md. */
+export const reportPath = (dataDir: string, project: string) => path.join(reportDir(dataDir, project), 'CHANGES.md');
 
 const pad = (n: number) => String(n).padStart(2, '0');
 const stamp = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -42,6 +50,25 @@ export function recordChange(dataDir: string, project: string | null, e: ChangeE
   const entry = renderEntry(e) + '\n';
   if (readFileSync(file, 'utf8').endsWith(entry)) return file;
   appendFileSync(file, entry);
+  // Machine-readable history next to it: one JSON object per line, for tools and for diffing runs step by step.
+  appendFileSync(path.join(path.dirname(file), 'history.jsonl'), JSON.stringify({ at: e.at.toISOString(), area: e.area, actor: e.actor, action: e.action, details: e.details ?? [], design: e.design ?? null }) + '\n');
+  return file;
+}
+
+export type StepKind = 'checks' | 'setup' | 'cto' | 'milestones' | 'tasks' | 'ops';
+/**
+ * Write the full detail of one step (a preflight, a Unity setup log, a CTO plan, a playthrough) to its own file
+ * <reports>/<kind>/<YYYY-MM-DD_HHmmss>-<slug>.md and add a one-line entry pointing at it to CHANGES.md. Returns the file path.
+ */
+export function writeStepReport(dataDir: string, project: string, kind: StepKind, title: string, body: string, entry?: Omit<ChangeEntry, 'at' | 'action'>): string {
+  const now = new Date();
+  const dir = path.join(reportDir(dataDir, project), kind);
+  mkdirSync(dir, { recursive: true });
+  const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'step';
+  const name = `${stamp(now).replace(' ', '_').replace(':', '')}${pad(now.getSeconds())}-${slug}.md`;
+  const file = path.join(dir, name);
+  writeFileSync(file, `# ${title}\n\n_${now.toISOString()}_\n\n${body.trim()}\n`);
+  recordChange(dataDir, project, { at: now, area: entry?.area ?? 'ops', actor: entry?.actor ?? 'AI Studio', action: title, details: [...(entry?.details ?? []), `detail: ${kind}/${name}`], design: entry?.design });
   return file;
 }
 

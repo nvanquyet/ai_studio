@@ -7,19 +7,23 @@ import { routesFor } from '../accounts.js';
 import type { ProjectConfig } from '../config.js';
 import type { LoadedConfig } from '../loader.js';
 import { checkProject, isInside } from '../pathGuard.js';
+import { layoutPaths } from '../layout.js';
 import { localProjectFile, type PathVars } from '../paths.js';
 import { atomic, control, instance, read, runtimePaths, stateOf, type Runtime } from './state.js';
 
 const source = fileURLToPath(new URL('..', import.meta.url));
 const install = path.resolve(source, '../../..');
-const runtimeFiles = ['agency/state', 'agency/roadmap', 'agency/engine', 'agency/workspace', 'agency/planner',
-  'accounts', 'config', 'pathGuard', 'classifier', 'glob', 'gate/git', 'gate/mergeGate', 'security/secrets',
+const runtimeFiles = ['agency/state', 'agency/roadmap', 'agency/engine', 'agency/workspace', 'agency/planner', 'agency/guards', 'agency/inputCheck',
+  'accounts', 'config', 'pathGuard', 'layout', 'classifier', 'glob', 'gate/git', 'gate/mergeGate', 'security/secrets',
   'paperclip/client', 'seed/plan', 'seed/apply', 'ops/changeReport'];
+/** Bump when the dispatcher's behaviour changes: a paused project's frozen copy is refreshed to it on the next prepare. */
+export const ENGINE_VERSION = 2;
 
 // Run a frozen copy. Never copy sessions, keys, logs, Git metadata or another game's files.
-function copyEngine(dir: string) {
+// A copy made by an older engine is refreshed while the project is paused (state, inputs and config are kept); a running copy is never touched.
+function copyEngine(dir: string, running: boolean) {
   const stamp = path.join(dir, 'engine.json');
-  if (existsSync(stamp)) return;
+  if (existsSync(stamp) && (running || read<{ version?: number }>(stamp, {}).version === ENGINE_VERSION)) return;
   const core = path.join(dir, 'packages/core/src');
   mkdirSync(core, { recursive: true });
   const zod = path.dirname(createRequire(import.meta.url).resolve('zod/package.json'));
@@ -36,7 +40,7 @@ function copyEngine(dir: string) {
   cpSync(path.join(source, 'review/agyReview.mjs'), path.join(dir, 'scripts/agyReview.mjs'));
   for (const folder of ['agents', 'skills']) cpSync(path.join(install, folder), path.join(dir, folder), { recursive: true });
   atomic(path.join(dir, 'package.json'), { private: true, type: 'module' });
-  atomic(stamp, { createdAt: new Date().toISOString(), version: 1 });
+  atomic(stamp, { createdAt: new Date().toISOString(), version: ENGINE_VERSION });
 }
 
 export function prepareInstance(vars: PathVars, cfg: LoadedConfig, project: ProjectConfig, api: string) {
@@ -47,11 +51,13 @@ export function prepareInstance(vars: PathVars, cfg: LoadedConfig, project: Proj
   const parent = path.dirname(dir);
   if (isInside(project.repo, parent) || isInside(parent, project.repo) || isInside(vars.STUDIO_ROOT, dir)) throw Error('The isolated runtime must be outside the repo and studio');
   mkdirSync(parent, { recursive: true });
-  if (!isInside(realpathSync(vars.PROJECTS), realpathSync(parent)) || (existsSync(dir) && path.relative(realpathSync(parent), realpathSync(dir)) !== project.id)) throw Error('Invalid instance link');
+  // The flow copy lives under ${PROJECTS}/_flows, or under ROOT/.studio/_flows for a studio-layout game.
+  const base = project.layout ? layoutPaths(project.layout).studio : vars.PROJECTS;
+  if (!isInside(realpathSync(base), realpathSync(parent)) || (existsSync(dir) && path.relative(realpathSync(parent), realpathSync(dir)) !== project.id)) throw Error('Invalid instance link');
   const c = control(dir, project.id);
-  copyEngine(dir);
+  copyEngine(dir, c.running);
   const yaml = localProjectFile(vars, project.id);
-  if (!existsSync(yaml)) {
+  if (!project.layout && !existsSync(yaml)) {
     const seed = path.join(vars.STUDIO_ROOT,'config','projects',project.id + '.yaml');
     if (existsSync(seed)) cpSync(seed, yaml);
   }

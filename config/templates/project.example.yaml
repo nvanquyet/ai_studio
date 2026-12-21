@@ -35,3 +35,22 @@ accounts:
   # "claude:claude-opus-5-5": claude-api-gamex   # khai bao claude-api-gamex trong config/accounts.yaml
   # Doi tai khoan cho MOT phong:
   # engineering: codex-c
+
+# ---- Flow v2 (docs/FLOW-V2.md). `pnpm layout init` writes these for a studio-layout game; shown here for reference. ----
+# layout:                          # one game = one ROOT folder
+#   root: ${ROOT:game-x}           # declared per machine in data/roots.yaml
+#   project: Project               # the git repo (repo: must be ${ROOT:game-x}\Project)
+#   unity: UNITY_PROJECT_GAME_X    # made by the Unity editor (pnpm layout unity game-x)
+#   modeling: Modeling
+#   uiux: UI-UX
+#   screenshots: Screenshots
+#   reports: Reports               # every step of the flow is written here
+# mcp:
+#   - { name: UnityMCP, url: http://localhost:8080/mcp, start: node tools/studio-unity.mjs open }
+# flow:
+#   method: design/PRODUCTION_METHOD.md   # the CTO's binding method for this game (else a generic one)
+#   rubric: design/REVIEW_RUBRIC.md       # MUST rules the independent reviewer checks
+#   testPaths: [UNITY_PROJECT_GAME_X/**]  # QA runs when a change touches these (default: the Unity folder)
+#   inputCheck: strict                    # refuse to plan on a Brief/GDD with missing sections (warn = only show them)
+#   maxRunsPerHour: 40                    # agent wake-ups per hour for this project
+#   push: false                           # push the base branch after each merge (default never)

@@ -1,0 +1,7 @@
+{
+    "name": "Studio.Editor",
+    "rootNamespace": "Studio.Editor",
+    "references": ["Studio.Runtime"],
+    "includePlatforms": ["Editor"],
+    "autoReferenced": false
+}

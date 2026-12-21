@@ -6,9 +6,22 @@ import { currentBranch, isClean, mergeBranch, realGit } from '../gate/git.js';
 import { FORBIDDEN_PATHS, decideMerge } from '../gate/mergeGate.js';
 import { matchesAny } from '../glob.js';
 import { addedLinesOfDiff, scanDiff } from '../security/secrets.js';
-import { hash, type Evidence, type Runtime } from './state.js';
+import { hash, safeFile, type Evidence, type Runtime } from './state.js';
 import type { Item } from './roadmap.js';
 import { review, type Request } from '../../../../scripts/reviews.mjs';
+import { layoutPaths, testPathsOf } from '../layout.js';
+import { readFileSync } from 'node:fs';
+
+/** The project's own MUST rules for the reviewer (flow.rubric, read from the task worktree). */
+function projectRubric(r: Runtime, cwd: string): string {
+  try { const f = safeFile(cwd, r.project.flow?.rubric ?? 'design/REVIEW_RUBRIC.md'); return existsSync(f) ? readFileSync(f, 'utf8').slice(0, 6000) : ''; } catch { return ''; }
+}
+/** Folders outside the repo whose files a reviewer may open (art previews, mockups, screenshots of a layout game). */
+function assetRoots(r: Runtime): string[] {
+  if (!r.project.layout) return [];
+  const l = layoutPaths(r.project.layout);
+  return [l.modeling, l.uiux, l.screenshots];
+}
 
 export interface Issue {
   id: string; identifier: string; title: string; description: string; projectId: string; status: string;
@@ -94,6 +107,8 @@ export function assertAllowed(r: Runtime, files: string[], diff: string) {
   }
 }
 export class Correction extends Error {}
+/** The card must stop: no more runs until the Client sends a new intent (engine parks it and writes Reports/ops). */
+export class Park extends Error {}
 let mergeTail: Promise<void> = Promise.resolve();
 function acquireMerge(): Promise<() => void> {
   let release!: () => void;
@@ -138,9 +153,11 @@ export async function checkAndMerge(r: Runtime, issue: Issue, e: Evidence, brief
     guard();
     if (git('rev-parse','HEAD') !== head || git('rev-parse',baseBranch) !== base || !isClean(cwd)) throw Error('Reviewed change moved, rechecking');
   };
-  // A change that touches nothing in the Unity project (reference images, Blender scripts, documents) cannot break the Unity test run: skip it instead of queueing on the editor lock.
-  const noUnity = files.length > 0 && files.every((f) => !/^UNITY_PROJECT_BLINDSHIFT\//.test(f));
-  if (!checks.test && noUnity) { checks.test = 'SKIPPED: no file under UNITY_PROJECT_BLINDSHIFT changed (' + files.length + ' files).'; persist(); }
+  // QA runs for any change touching the project's test paths (the Unity folder, or everything). A change touching none of them
+  // (documents, files outside the engine) cannot break the test run, so it skips the queue on the editor lock.
+  const testPaths = testPathsOf(r.project);
+  const untested = files.length > 0 && files.every((f) => !matchesAny(f, testPaths));
+  if (!checks.test && untested) { checks.test = 'SKIPPED: no file under ' + testPaths.join(', ') + ' changed (' + files.length + ' files).'; persist(); }
   if (!checks.test) {
     verify();
     try {
@@ -163,19 +180,24 @@ export async function checkAndMerge(r: Runtime, issue: Issue, e: Evidence, brief
   }
   if (!checks.review) {
     verify();
-    try { checks.review = await review(issue, e, brief, ask, checks.test); }
+    try { checks.review = await review(issue, e, brief, ask, checks.test, { rubric: projectRubric(r, cwd), roots: assetRoots(r) }); }
     catch (err) {
       if (/^Error: Review (fail|concerns)/.test(String(err))) {
         // Documents only: after two revision rounds the findings become logged debt, not a loop that burns tokens without producing a game.
         // Build and tests are the hard gate. Reviewer remarks on green work: CONCERNS merge as logged debt at once; FAIL gets two revision rounds, then is logged as debt.
-        e.reviewFails = (e.reviewFails ?? 0) + 1; // never reset: one revision round per card, then the findings are logged debt and the work merges
-        if (/^Error: Review concerns/.test(String(err)) || docsOnly || e.reviewFails >= 2) checks.review = 'ACCEPTED WITH DEBT after ' + e.reviewFails + ' review rounds. Open findings: ' + String(err).slice(0, 2500);
+        // CONCERNS (green tests, remarks): merge with the findings logged as debt. FAIL: the author gets one revision round;
+        // a second FAIL parks the card instead of merging broken work or looping. Documents only: accepted as debt.
+        e.reviewFails = (e.reviewFails ?? 0) + 1;
+        const verdictFail = /^Error: Review fail/.test(String(err));
+        if (!verdictFail || docsOnly) checks.review = 'ACCEPTED WITH DEBT after ' + e.reviewFails + ' review round(s). Open findings: ' + String(err).slice(0, 2500);
+        else if (e.reviewFails >= 2) throw new Park('Independent review failed twice: ' + String(err).replace(/^Error: /, '').slice(0, 1500));
         else throw new Correction(String(err));
       } else throw err;
     }
     persist();
   }
-  const decide = () => decideMerge({ rules, changedPaths: files, labels, qa: 'pass', crossReview: 'approved', ctoApproved: !!checks.cto || !!r.project.milestone });
+  // L2 changes (GDD, ProjectSettings, packages...) always need the CTO's decision, milestone or not.
+  const decide = () => decideMerge({ rules, changedPaths: files, labels, qa: 'pass', crossReview: 'approved', ctoApproved: !!checks.cto });
   if (decide().action === 'wait_cto') {
     verify();
     const res = await ask('cto', [
@@ -209,8 +231,8 @@ export async function checkAndMerge(r: Runtime, issue: Issue, e: Evidence, brief
       if (String(error).includes('conflict')) throw new Correction('Reconcile the task branch with ' + baseBranch + ', resolve the conflict in the worktree and retest.');
       throw error;
     }
-    // The integration branch is pushed after every merge so the remote shows each step; master only moves through a PR (tools/promote-to-master.sh).
-    try { realGit(repo, ['push', 'origin', baseBranch]); } catch { /* offline or no remote: the local merge stands */ }
+    // Pushing is the project's choice (flow.push); by default the studio never pushes.
+    if (r.project.flow?.push) { try { realGit(repo, ['push', 'origin', baseBranch]); } catch { /* offline or no remote: the local merge stands */ } }
     persist();
   } finally { releaseMerge(); }
 }

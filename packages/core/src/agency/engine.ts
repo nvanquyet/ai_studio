@@ -12,12 +12,17 @@ import { checkAndMerge, Correction, locate, reserve, type Issue } from './worksp
 import { ask, type Request } from '../../../../scripts/reviews.mjs';
 import type { Target } from '../config.js';
 import { currentBranch, realGit } from '../gate/git.js';
-const aheadOfBase = (cwd: string): boolean => Number(realGit(cwd, ['rev-list', '--count', 'master..HEAD']).trim()) > 0;
-import { recordChange } from '../ops/changeReport.js';
+import { recordChange, setReportDir, writeStepReport } from '../ops/changeReport.js';
+import { BREAKER, bump, classifyError, hourBudget, QUOTA_ERROR } from './guards.js';
+import { checkInput, describeMissing } from './inputCheck.js';
+import { Park } from './workspace.js';
+import { layoutPaths } from '../layout.js';
+// Commits on the task branch that the project's base branch does not have (never a hard-coded branch name).
+const aheadOfBase = (cwd: string, base: string): boolean => Number(realGit(cwd, ['rev-list', '--count', base + '..HEAD']).trim()) > 0;
 
 type Agent = { id: string; status: string; metadata?: {studio?: { project: string; department: string; role: string; account?: {id: string} }} };
 type Run = { id: string; agentId: string; issueId: string; status: string; error?: string; createdAt: string; stderrExcerpt?: string; stdoutExcerpt?: string };
-const quotaError = /session limit|usage limit|quota.{0,25}(?:exceed|exhaust|limit)|out of quota|rate.?limit|429|resource.exhausted|reached your .*limit|hit your limit/i;
+const quotaError = QUOTA_ERROR;
 export function resetFrom(text: string, base: number): number | undefined {
   const rel = /resets?\s+in\s+(?:(\d+)\s*d[a-z]*\s*)?(?:(\d+)\s*h[a-z]*\s*)?(?:(\d+)\s*m[a-z]*\s*)?(?:(\d+)\s*s)?/i.exec(text);
   if (rel && (rel[1] || rel[2] || rel[3] || rel[4])) return base + ((+(rel[1] ?? 0)) * 86400 + (+(rel[2] ?? 0)) * 3600 + (+(rel[3] ?? 0)) * 60 + (+(rel[4] ?? 0))) * 1000;
@@ -64,6 +69,32 @@ export async function tick(dir: string, injected?: { api: PaperclipApi; model: t
   const s = stateOf(dir);
   if (s.finished && s.planned === ctrl.revision) return;
   const save = () => atomic(path.join(dir, 'state.json'), s);
+  // A studio-layout game writes every step to ROOT/Reports (this process loads no config, so register it from the runtime).
+  if (r.reports) setReportDir(p.id, r.reports);
+  const dataDir = r.data ?? dir;
+  const step = (kind: 'cto' | 'milestones' | 'ops', title: string, body: string) => { try { writeStepReport(dataDir, p.id, kind, title, body, { area: kind === 'ops' ? 'ops' : kind === 'cto' ? 'task' : 'gate', actor: 'Studio dispatcher' }); } catch { /* a report never blocks work */ } };
+  // Breaker: the dispatcher pauses the project itself, pauses its agents and says why. The Client resumes with Start.
+  const autoPause = async (why: string) => {
+    const latest = control(dir, p.id);
+    latest.running = false;
+    atomic(path.join(dir, 'control.json'), latest);
+    s.autoPaused = why;
+    try {
+      const company = (await list<{id: string; name: string}>('/companies','companies')).find((c) => c.name === r.studio.company.name);
+      if (company) {
+        const mine = (await list<Agent>('/companies/' + company.id + '/agents','agents')).filter((a) => a.metadata?.studio?.project === p.id && !['paused','terminated'].includes(a.status));
+        for (const a of mine) await api.request('POST', '/agents/' + a.id + '/pause', {});
+        latest.pausedAgents = [...new Set([...latest.pausedAgents, ...mine.map((a) => a.id)])];
+        atomic(path.join(dir, 'control.json'), latest);
+      }
+    } catch { /* pausing agents is best effort; the dispatcher is stopped either way */ }
+    log('AUTO-PAUSED · ' + why);
+    step('ops', 'Auto-paused: ' + why.slice(0, 80), why + '\n\nThe same error repeated ' + BREAKER.project + ' times in a row, so the dispatcher stopped instead of looping. Fix the cause, then press Start.');
+  };
+  const projectFault = async (text: string) => {
+    s.streak = bump(s.streak, text);
+    if ((s.streak?.count ?? 0) >= BREAKER.project) { const why = text.slice(0, 600); s.streak = undefined; await autoPause(why); }
+  };
   const log = (msg: string) => { addLog(s, secretFree(msg)); save(); };
   // Milestones go to the report the web console shows (${DATA}\reports\<project>\CHANGES.md).
   const note = (area: 'task' | 'ops' | 'gate' | 'merge', action: string, details?: string[]) => {
@@ -81,7 +112,16 @@ export async function tick(dir: string, injected?: { api: PaperclipApi; model: t
   // Reassigning a card to the same agent does not start a run, so ask for one.
   // Run budget: a card gets at most RUN_CAP agent runs. Past that it is parked until the Client sends a new intent, so one broken card cannot burn the quota.
   const RUN_CAP = 8;
+  const maxPerHour = p.flow?.maxRunsPerHour ?? 40;
+  const itemOf = (issueId: string) => Object.entries(s.issued).find(([, id]) => id === issueId)?.[0];
   const wake = async (agent: string, issue: Issue) => {
+    const hour = hourBudget(s.runLog, maxPerHour);
+    s.runLog = hour.log;
+    if (!hour.allowed) {
+      log('Run budget · ' + maxPerHour + ' runs in the last hour reached; ' + issue.identifier + ' waits (flow.maxRunsPerHour)');
+      return;
+    }
+    s.runLog.push(Date.now());
     const budget = s.tasks[issue.id];
     if (budget) {
       budget.runs = (budget.runs ?? 0) + 1;
@@ -100,7 +140,7 @@ export async function tick(dir: string, injected?: { api: PaperclipApi; model: t
         ev.frozen = (ev.frozen ?? 0) + 1;
         if (ev.frozen >= 2) {
           await api.request('PATCH', '/issues/' + issue.id, { status: 'cancelled' });
-          for (const [wp, id] of Object.entries(s.issued)) if (id === issue.id) delete s.issued[wp];
+          for (const [wp, id] of Object.entries(s.issued)) if (id === issue.id) { (s.carry ??= {})[wp] = (s.carry[wp] ?? 0) + (ev.runs ?? 0); delete s.issued[wp]; }
           delete s.tasks[issue.id];
           log(issue.identifier + ' · frozen card reset (execution_reconciliation_required), re-issuing on the same worktree');
         }
@@ -119,8 +159,17 @@ export async function tick(dir: string, injected?: { api: PaperclipApi; model: t
       note('ops', account + ' out of quota, work moves to the fallback', [(exact ? 'resets ' : 'probe ') + when]);
     }
   };
+  // A quota error waits for the reset; a "down" error (CLI missing, signed out, bad key) takes the account out for
+  // BREAKER.downMinutes and the next try goes straight to the fallback. Anything else is the caller's error.
+  const takeDown = (account: string, text: string) => {
+    s.quota[account] = Date.now() + BREAKER.downMinutes * 60_000;
+    (s.down ??= {})[account] = text.slice(0, 300);
+    log(account + ' unavailable (' + text.replace(/\s+/g, ' ').slice(0, 160) + ') · out for ' + BREAKER.downMinutes + ' min, using the fallback');
+    note('ops', account + ' unavailable, work moves to the fallback', [text.slice(0, 300)]);
+  };
   const request: Request = async (role, prompt, cwd, images, avoid) => {
-    for (let n = 0; n < 2; n++) {
+    let last = '';
+    for (let n = 0; n < 3; n++) {
       guard();
       const target = choose(r, s, role, avoid);
       if (!target) break;
@@ -137,11 +186,14 @@ export async function tick(dir: string, injected?: { api: PaperclipApi; model: t
         s.tokens[target.account] = (s.tokens[target.account] ?? 0) + (result.tokens || 0);
         return result;
       } catch (err) {
-        if (!quotaError.test(String(err))) throw err;
-        cool(target.account, Date.now(), String(err));
+        last = String(err);
+        const kind = classifyError(last);
+        if (kind === 'other') throw err;
+        if (kind === 'quota') cool(target.account, Date.now(), last);
+        else takeDown(target.account, last);
       } finally { delete s.busy; save(); }
     }
-    throw Error('No available route for ' + role);
+    throw Error('No available route for ' + role + (last ? ' (last error: ' + last.replace(/\s+/g, ' ').slice(0, 300) + ')' : ' (every account for it is out: quota or not signed in)'));
   };
   try {
     const company = (await list<{id: string; name: string}>('/companies','companies')).find((c) => c.name === r.studio.company.name);
@@ -175,6 +227,10 @@ export async function tick(dir: string, injected?: { api: PaperclipApi; model: t
     }
     const inputs = readBrief(dir, p);
     if (!inputs.brief.trim() || !inputs.gdd.trim()) throw Error('Incomplete project input. Waiting for brief and GDD.');
+    if (p.flow?.inputCheck === 'strict') {
+      const missing = describeMissing(checkInput(inputs));
+      if (missing.length) throw Error('Incomplete project input: ' + missing.join(' | '));
+    }
     const brief = JSON.stringify({ ...inputs, intent: ctrl.messages.slice(-10) });
     let items = loadItems(p.repo);
     for (const x of items) {
@@ -187,12 +243,17 @@ export async function tick(dir: string, injected?: { api: PaperclipApi; model: t
         const closed = s.reviewed.length, planBefore = s.planned;
         items = await plan(r, s, ctrl, brief, issues, items, request, guard);
         if (s.reviewed.length > closed) note('gate', 'Phase ' + s.reviewed.at(-1) + ' accepted by the CTO', [s.finished ? 'Release ready' : 'Now in phase ' + s.phase]);
-        else if (s.planned !== planBefore) note('task', 'CTO plan updated: ' + items.length + ' items, phase ' + s.phase);
-        delete s.error; delete s.retryAt;
+        if (s.planned !== planBefore) step('cto', 'CTO plan r' + s.planned + ': ' + items.length + ' items, phase ' + s.phase, [
+          '## Reply', s.responses.at(-1)?.text ?? '', '', '## Items (phase ' + s.phase + ' in full)', '| Id | Phase | Lane | Priority | Title | After |', '|---|---|---|---|---|---|',
+          ...items.map((x) => `| ${x.id} | ${x.phase} | ${x.department} | ${x.priority} | ${x.title.replace(/\|/g, '/')} | ${x.after.join(', ')} |`),
+        ].join('\n'));
+        delete s.error; delete s.retryAt; delete s.streak;
         save();
       } catch (err) {
         s.error = secretFree(describe(err)); s.retryAt = Date.now() + retry;
         log('CTO · ' + s.error);
+        await projectFault('CTO planning: ' + s.error);
+        if (!control(dir, p.id).running) return;
       }
     }
     guard();
@@ -245,7 +306,7 @@ export async function tick(dir: string, injected?: { api: PaperclipApi; model: t
         if (row.status === 'in_review') await patch(row, { status: 'done', comment: 'Merged ' + e.merged });
         return;
       }
-      if (e.parkedAt !== undefined) { if (e.parkedAt === ctrl.revision) return; delete e.parkedAt; e.runs = 0; }
+      if (e.parkedAt !== undefined) { if (e.parkedAt === ctrl.revision) return; delete e.parkedAt; delete e.parkedWhy; e.runs = 0; e.reviewFails = 0; }
       if (e.retryAt && e.retryAt > Date.now()) return;
       const authorizeRetry = (route: Target) => {
         if (r.accounts.accounts[route.account]?.kind !== 'api_key') return true;
@@ -268,7 +329,7 @@ export async function tick(dir: string, injected?: { api: PaperclipApi; model: t
         return guidance.text.slice(0,1800);
       };
       try {
-        const reviewable = ['done','in_review'].includes(row.status) || (row.status === 'blocked' && !!e.cwd && (() => { try { return aheadOfBase(e.cwd) } catch { return false } })());
+        const reviewable = ['done','in_review'].includes(row.status) || (row.status === 'blocked' && !!e.cwd && (() => { try { return aheadOfBase(e.cwd!, p.baseBranch) } catch { return false } })());
         const item = items.find((x) => s.issued[x.id] === row.id);
         const worker = find(e.worker ?? row.executionState?.returnAssignee?.agentId ?? row.assigneeAgentId);
         const dept = item?.department ?? e.department ?? worker?.metadata?.studio?.department;
@@ -308,7 +369,7 @@ export async function tick(dir: string, injected?: { api: PaperclipApi; model: t
           if (!e.cwd || !e.branch || e.branch === p.baseBranch || !path.relative(e.cwd,p.repo) || !existsSync(e.cwd)) {
             // Self-heal: the worktree is gone, so this card can never resume. Cancel it and forget it; the backlog item is issued again with a fresh worktree on the next tick.
             await patch(row, { status: 'cancelled', comment: 'Workspace missing. Cancelled; the backlog item is re-issued automatically.' });
-            if (item) delete s.issued[item.id];
+            if (item) { (s.carry ??= {})[item.id] = (s.carry[item.id] ?? 0) + (e.runs ?? 0); delete s.issued[item.id]; }
             delete s.tasks[row.id];
             log(row.identifier + ' · stuck card reset (workspace missing), re-issuing');
             return;
@@ -342,6 +403,15 @@ export async function tick(dir: string, injected?: { api: PaperclipApi; model: t
         recordChange(r.data ?? dir, p.id, { at: new Date(), actor: 'CTO Agent', action: row.identifier + ' integrated ' + e.merged, area: 'merge', details: e.files });
       } catch (err) {
         e.error = secretFree(describe(err)); e.retryAt = Date.now() + retry;
+        // Parked: a review failed twice, or the same error came back BREAKER.card times. No more runs until a new Client intent.
+        const park = (why: string) => {
+          e.parkedAt = ctrl.revision; e.parkedWhy = why;
+          log(row.identifier + ' · PARKED · ' + why.slice(0, 300));
+          step('ops', row.identifier + ' parked', why + '\n\nThe card gets no more runs until the Client sends a new message or input (that unparks every card).');
+        };
+        if (err instanceof Park) { park(String(err.message)); return; }
+        e.streak = bump(e.streak, e.error);
+        if ((e.streak?.count ?? 0) >= BREAKER.card) { park('same error ' + BREAKER.card + ' times in a row: ' + e.error); e.streak = undefined; return; }
         if (err instanceof Correction) {
           const guidance = await recover();
           const worker = find(e.worker ?? row.executionState?.returnAssignee?.agentId);
@@ -382,7 +452,7 @@ export async function tick(dir: string, injected?: { api: PaperclipApi; model: t
           const ready = readyItems();
           const answer = await request('cto', [
             'You own ONE milestone: ' + ms.name + '. You do not review cards; you pick what gets built next.',
-            'Playthrough gate on develop: ' + (ok ? 'GREEN' : 'RED') + '\n' + text.slice(0, 1800),
+            'Playthrough gate on ' + p.baseBranch + ': ' + (ok ? 'GREEN' : 'RED') + '\n' + text.slice(0, 1800),
             'Ready work items (id | department | priority | title):',
             ...ready.map((x) => x.id + ' | ' + x.department + ' | ' + x.priority + ' | ' + x.title),
             'Choose at most ' + ms.maxFocus + ' ids, from at most 3 departments, that bring the milestone to a playable, screenshot-proven build fastest. Critical path first; documents, planning and polish last.',
@@ -394,6 +464,8 @@ export async function tick(dir: string, injected?: { api: PaperclipApi; model: t
           s.milestone = { at: Date.now(), head, ok, text: text.slice(0, 1500) };
           if (picked.length) s.focus = picked;
           log('Milestone ' + ms.name + ' · gate ' + (ok ? 'GREEN' : 'RED') + ' · focus ' + (s.focus ?? []).join(', '));
+          step('milestones', 'Milestone ' + ms.name + ': ' + (ok ? 'GREEN' : 'RED') + ' at ' + head.slice(0, 9), ['Playthrough on ' + p.baseBranch + ' ' + head, '```', text.slice(0, 4000), '```', '',
+            'CTO focus: ' + ((s.focus ?? []).join(', ') || 'none'), parsed.why ?? ''].join('\n'));
           note('gate', 'Milestone ' + ms.name + ': playthrough ' + (ok ? 'GREEN' : 'RED'), [(s.focus ?? []).length ? 'CTO focus: ' + (s.focus ?? []).join(', ') : 'no focus chosen', parsed.why ?? '']);
           save();
         } catch (err) { log('Milestone cycle · ' + secretFree(describe(err))); s.milestone = { at: Date.now() - (ms.everyMinutes - 15) * 60_000, head: s.milestone?.head ?? '', ok: false, text: 'cycle failed' }; }
@@ -406,6 +478,11 @@ export async function tick(dir: string, injected?: { api: PaperclipApi; model: t
     for (const x of readyItems().filter((t) => !ms || !s.focus?.length || s.focus.includes(t.id))
       .sort((a,b) => priority[a.priority] - priority[b.priority])) {
       guard();
+      const used = s.carry?.[x.id] ?? 0;
+      if (used >= BREAKER.itemRuns) {
+        if (!s.log.at(-1)?.includes(x.id + ' not re-issued')) log(x.id + ' not re-issued: it already used ' + used + ' runs on reset cards (BREAKER.itemRuns). Send the CTO a message to retry it.');
+        continue;
+      }
       const target = workerTarget(x.department);
       if (!target) continue;
       const account = r.accounts.accounts[target.account]!;
@@ -427,11 +504,18 @@ export async function tick(dir: string, injected?: { api: PaperclipApi; model: t
       const wt = reserve(r, x);
       const role = worker.metadata!.studio!.role;
       const instructions = readFileSync(path.join(dir,'agents',dept.id,role + '.md'),'utf8');
-      const description = [x.body, 'Working directory: ' + wt.cwd, 'Use ONLY this pre-created worktree on ' + wt.branch + '. Never switch the main branch, merge, or push.',
-        'Client documents: ' + path.join(dir, 'input.json'), 'QA: ' + p.test.command, 'Role instructions:', instructions,
-        'Commit work, post evidence, and set status to in_review. Studio runs independent review, QA and CTO approval internally.',
+      const lp = p.layout ? layoutPaths(p.layout) : null;
+      const description = [x.body, '',
+        'Working directory: ' + wt.cwd, 'Use ONLY this pre-created worktree on ' + wt.branch + '. Never switch the base branch (' + p.baseBranch + '), merge, or push.',
+        'Client documents: design/MASTER_BRIEF.md and ' + (p.flow?.gdd ?? 'design/gdd/') + ' in the worktree (also ' + path.join(dir, 'input.json') + ').',
+        'QA command (must pass before review): ' + p.test.command,
+        ...(lp ? ['Shared folders (outside the repo, write only your asset): references ' + lp.references + ' · 3D ' + lp.model3d + ' · animation ' + lp.animation + ' · UI mockups ' + lp.uiDemo + ' · specs ' + lp.uiDetails + ' · screenshots ' + path.join(lp.taskShots, x.id)] : []),
+        'DELIVER THE CHANGE, NOT PAPER: change only the files this item needs. Do not create reports, plans, status notes, hand-off or summary files;',
+        'write your notes in the issue comment. Every code change has a test; every visual change has a screenshot path in the comment.',
+        'When done: commit (message starts with ' + x.id + '), comment the test result and evidence paths, set status to in_review. The studio runs QA, independent review and merge.',
         gate ? 'Client approved only this action: ' + gate : 'Never spend, use paid credits or publish.',
-        'Review files:', ...x.review.map((f) => '- ' + f)].join('\n');
+        ...(x.review.length ? ['Review files:', ...x.review.map((f) => '- ' + f)] : []),
+        '', 'Role instructions:', instructions].join('\n');
       guard();
       const issued = await api.request<Issue>('POST', root + '/issues', {
         projectId: pid, title: '[' + x.id + '] ' + x.title, description, priority: x.priority, status: 'todo',
@@ -439,12 +523,13 @@ export async function tick(dir: string, injected?: { api: PaperclipApi; model: t
         assigneeAdapterOverrides: { useProjectWorkspace: false, adapterConfig: { cwd: wt.cwd } },
       });
       s.issued[x.id] = issued.id;
-      s.tasks[issued.id] = { identifier: issued.identifier, ...wt, worker: worker.id, department: dept.id, account: target.account };
+      s.tasks[issued.id] = { identifier: issued.identifier, ...wt, worker: worker.id, department: dept.id, account: target.account, runs: used };
       occupied.add(worker.id);
       log('Issued ' + issued.identifier + ' · ' + dept.name + ' · ' + target.account);
       note('task', 'Issued ' + issued.identifier + ' ' + x.title, [dept.name + ' on ' + target.account + ' / ' + target.model]);
     }
   } catch (err) {
     s.error = secretFree(describe(err)); log(s.error);
+    await projectFault(s.error);
   } finally { delete s.busy; save(); }
 }

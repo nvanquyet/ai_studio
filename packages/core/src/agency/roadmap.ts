@@ -18,7 +18,9 @@ export type Item = Roadmap['items'][number];
 export function validatePlan(plan: Roadmap, routes: Record<string, Route>, state: State, previous: Item[]) {
   const byId = new Map(plan.items.map((x) => [x.id, x]));
   if (new Set(plan.items.map((x) => x.id.toLowerCase())).size !== plan.items.length) throw Error('Duplicate task id');
-  for (let phase = 1; phase <= 5; phase++) if (!plan.items.some((x) => x.phase === phase)) throw Error('Missing phase ' + phase);
+  // Only the phase being worked on must be detailed; later phases are optional outlines (the CTO details each when it opens).
+  const current = Math.max(1, state.phase);
+  if (!plan.items.some((x) => x.phase === current)) throw Error('Missing phase ' + current + ' (detail the items of the current phase)');
   for (const prev of previous) {
     if (!state.issued[prev.id] && !state.reviewed.includes(prev.phase)) continue;
     if (JSON.stringify(byId.get(prev.id)) !== JSON.stringify(prev)) throw Error('Do not rewrite issued task ' + prev.id);

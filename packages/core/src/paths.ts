@@ -1,3 +1,4 @@
+import { LAYOUT_MARKER, STUDIO_DIR } from './layout.js';
 import { readdirSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
@@ -94,7 +95,15 @@ export function collapseVars(p: string, vars: PathVars): string {
 /** Project-local YAML shadows a shipped example. Never write project edits into the template. */
 export function localProjectFile(vars: PathVars, id: string): string {
   if (!ROOT_NAME.test(id)) throw Error('Invalid project id');
+  // A studio-layout game keeps its config inside its own ROOT/.studio (registered as workspace root <id>), never in ${PROJECTS}.
+  const root = layoutRootOf(vars, id);
+  if (root) return path.join(root, STUDIO_DIR, '_flows', id, 'config', 'projects', id + '.yaml');
   return path.join(vars.PROJECTS,'_flows',id,'config','projects',id + '.yaml');
+}
+/** ROOT of a studio-layout game: workspace root named <id> holding .studio/layout.json. Null for any other project. */
+export function layoutRootOf(vars: PathVars, id: string): string | null {
+  const root = vars.roots[id];
+  return root && existsSync(path.join(root, STUDIO_DIR, LAYOUT_MARKER)) ? root : null;
 }
 export function projectFiles(configDir: string, vars: PathVars, readdir: (d: string) => string[]) {
   const dir = path.join(configDir, 'projects');
@@ -104,6 +113,11 @@ export function projectFiles(configDir: string, vars: PathVars, readdir: (d: str
     if (!d.isDirectory() || !ROOT_NAME.test(d.name)) continue;
     const file = localProjectFile(vars,d.name);
     if (existsSync(file)) files.set(d.name + '.yaml',file);
+  }
+  for (const id of Object.keys(vars.roots)) {
+    if (!ROOT_NAME.test(id) || !layoutRootOf(vars, id)) continue;
+    const file = localProjectFile(vars, id);
+    if (existsSync(file)) files.set(id + '.yaml', file);
   }
   return files;
 }

@@ -2,10 +2,14 @@
 
 Open [AI Studio](http://127.0.0.1:3200/studio/). Paperclip runs on loopback port 3100.
 
+New Unity games use **flow v2** (New project > Studio layout): ROOT tree, Unity project made by the editor, MCP, then
+**Check** and **Start**. See [FLOW-V2.md](FLOW-V2.md) for the steps, the required Brief/GDD sections, the CTO prompt rules, the
+loop guards and `ROOT/Reports`. The steps below apply to every project.
+
 1. Select a project in the header or choose **New project**. Use a distinct ID and name for each project. Choose an appropriate QA command for the engine.
 2. In **Brief & references**, supply a Master Prompt and a GDD. Paste text or load Markdown or text files up to 900 KB each. Reference notes and links are optional. Saving while paused queues the input.
 3. In **Accounts & models**, select each role's account, model, effort, optional fallback and activation. **Save & apply** updates the next assignment without restarting the console. An in-flight call can finish on its original model. **Refresh logins & models** queries each signed-in CLI. The primary and fallback pickers use each model’s own effort levels. The account card shows the source of the list.
-4. Select **Start** when ready to run agents. The CTO produces the roadmap and a local commit of `production/backlog.json` in the game repository. The dispatcher issues ready work through Paperclip. Changing inputs or sending a message prompts a revised plan. Existing assignments keep their IDs and worktrees.
+4. Select **Check** to see every blocking problem (paths, git, Unity, input sections, CLI logins, MCP, Paperclip) with its fix; the result is saved in the project's reports (`checks/`). Select **Start** when ready to run agents; Start runs the same check and refuses while a blocking problem remains. The CTO produces the roadmap and a local commit of `production/backlog.json` in the game repository. The dispatcher issues ready work through Paperclip. Changing inputs or sending a message prompts a revised plan. Existing assignments keep their IDs and worktrees.
 5. Inspect dependencies, comments, commits, media and test output by choosing a task. **Pause** stops new dispatch and requests a pause for this project's agents. An active CLI or test may finish. Checks run again before merging. Other projects must be paused before starting a new one.
 
 ## Sending changes mid-task
@@ -36,7 +40,7 @@ A local project YAML takes precedence over a shipped example. Runtime creation e
 
 Phase 0 collects input. Phases 1 through 5 each contribute 20% based on merged tasks. Overall progress reaches 100% after CTO acceptance of the last phase. The issued batch counts completed Paperclip issues. Release readiness does not publish the game.
 
-CTO and independent review use signed-in local CLI sessions. Workers can also use Paperclip secrets. A quota error puts that account on a 30-minute cooldown and selects the configured fallback when available. Codex and Antigravity balances are displayed when the local provider exposes a valid measurement. Usage and configured budgets are separate. Unknown provider balances stay unavailable.
+CTO and independent review use signed-in local CLI sessions. Workers can also use Paperclip secrets. A quota error puts that account on a cooldown until its reset; a "down" error (CLI missing, signed out, invalid key) takes it out for 30 minutes. Both move the request to the configured fallback at once when available. The same error repeated 5 times pauses the project itself (the reason is shown and written to `ops/`); the same error 3 times on one card, or a second review FAIL, parks that card until the next Client message. Codex and Antigravity balances are displayed when the local provider exposes a valid measurement. Usage and configured budgets are separate. Unknown provider balances stay unavailable.
 
 The dispatcher checks payment and publication requests before assigning work. Restrict store credentials and payment permissions at the provider as well. An approved task grants only its stated action. Local dirty files, missing branch evidence and merge conflicts prevent automatic integration.
 

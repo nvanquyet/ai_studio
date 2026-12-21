@@ -64,17 +64,17 @@ export async function ask(target, account, prompt, cwd, images = []) {
 
 const tokens = (u) => Number(u?.input_tokens ?? u?.inputTokens ?? 0) + Number(u?.output_tokens ?? u?.outputTokens ?? 0);
 
-export async function review(issue, evidence, brief, request, test) {
+export async function review(issue, evidence, brief, request, test, opts = {}) {
   const root = evidence.cwd;
+  const roots = opts.roots ?? [];
   const files = [...new Set([...parseReviewFiles(issue.description), ...evidence.files])];
+  const within = (base, abs) => { const back = path.relative(realpathSync(base), realpathSync(abs)); return !back.startsWith('..') && !path.isAbsolute(back) && !/(^|[\\/])\.git([\\/]|$)/i.test(back); };
   const safe = (abs) => {
     if (!existsSync(abs)) return false;
-    const back = path.relative(realpathSync(root), realpathSync(abs));
-    return !back.startsWith('..') && !path.isAbsolute(back) && !/(^|[\\/])\.git([\\/]|$)/i.test(back)
-      && statSync(abs).isFile() && statSync(abs).size < 8 * 1024 * 1024;
+    return [root, ...roots.filter((r) => existsSync(r))].some((b) => within(b, abs)) && statSync(abs).isFile() && statSync(abs).size < 8 * 1024 * 1024;
   };
-  const bundle = buildBundle(root, files, (abs) => safe(abs) ? readFileSync(abs, 'utf8') : null, LIMITS, safe);
-  const prompt = buildPrompt({ title: issue.title, description: issue.description + '\nQA output:\n' + test + '\nClient requirements:\n' + brief, bundle });
+  const bundle = buildBundle(root, files, (abs) => safe(abs) ? readFileSync(abs, 'utf8') : null, LIMITS, safe, roots);
+  const prompt = buildPrompt({ title: issue.title, description: issue.description + '\nQA output:\n' + test + '\nClient requirements:\n' + brief, bundle, rubric: opts.rubric ?? '' });
   const res = await request('cross-review', prompt, root, bundle.images, evidence.account);
   const { verdict } = enforceViewed(parseVerdict(res.text), bundle.images, res.viewed);
   if (verdict !== 'pass') throw Error('Review ' + verdict + ': ' + res.text.slice(-1500));
