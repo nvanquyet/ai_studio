@@ -40,9 +40,9 @@ export async function preflight(p: ProjectConfig, cfg: { studio: StudioConfig; a
   // Layout
   if (p.layout) {
     const l = layoutPaths(p.layout);
-    add({ id: 'layout', group: 'Layout', label: 'ROOT/.studio/layout.json', ok: io.exists(l.marker), detail: l.marker, fix: 'pnpm layout init (adds only what is missing)' });
+    add({ id: 'layout', group: 'Layout', label: 'ROOT/.studio/layout.json', ok: io.exists(l.marker), detail: l.marker, fix: 'Hub › Create game on the same ROOT (adds only what is missing)' });
     const missing = layoutDirs(p.layout).filter((d) => !io.exists(path.join(l.root, d)));
-    add({ id: 'layout-dirs', group: 'Layout', label: 'Standard folders', ok: !missing.length, level: 'warn', detail: missing.length ? 'missing: ' + missing.join(', ') : 'Project, Modeling, UI-UX, Screenshots, Reports, .studio', fix: 'pnpm layout init' });
+    add({ id: 'layout-dirs', group: 'Layout', label: 'Standard folders', ok: !missing.length, level: 'warn', detail: missing.length ? 'missing: ' + missing.join(', ') : 'Project, Modeling, UI-UX, Screenshots, Reports, .studio', fix: 'Hub › Create game on the same ROOT' });
   }
 
   // Repo
@@ -65,14 +65,14 @@ export async function preflight(p: ProjectConfig, cfg: { studio: StudioConfig; a
     if (unity) {
       const pv = path.join(unity, 'ProjectSettings', 'ProjectVersion.txt');
       const created = io.exists(pv);
-      add({ id: 'unity-project', group: 'Unity', label: 'Unity project created by the Editor', ok: created, detail: created ? unity : `${pv} missing`, fix: `pnpm layout unity ${p.id}` });
+      add({ id: 'unity-project', group: 'Unity', label: 'Unity project created by the Editor', ok: created, detail: created ? unity : `${pv} missing`, fix: 'Setup › Create Unity project' });
       const version = created ? /m_EditorVersion:\s*(\S+)/.exec(io.read(pv))?.[1] ?? '' : p.engineVersion ?? '';
       if (created && p.engineVersion) add({ id: 'unity-version', group: 'Unity', label: 'Version matches the config', ok: version === p.engineVersion, level: 'warn', detail: `${version} (config ${p.engineVersion})` });
       const editor = version ? io.unityEditor(version) : null;
       add({ id: 'unity-editor', group: 'Unity', label: `Unity ${version || '?'} installed`, ok: !!editor, detail: editor ?? 'not found (UNITY_EDITOR or Unity Hub folders)', fix: 'install it with Unity Hub, or set UNITY_EDITOR' });
-      add({ id: 'unity-tool', group: 'Unity', label: 'tools/studio-unity.mjs', ok: io.exists(path.join(p.repo, 'tools', 'studio-unity.mjs')), detail: 'test / playthrough / shot runner', fix: 'pnpm layout init' });
+      add({ id: 'unity-tool', group: 'Unity', label: 'tools/studio-unity.mjs', ok: io.exists(path.join(p.repo, 'tools', 'studio-unity.mjs')), detail: 'test / playthrough / shot runner', fix: 'Hub › Create game on the same ROOT' });
       if (created) {
-        add({ id: 'unity-studio', group: 'Unity', label: 'Studio Unity tools installed', ok: io.exists(path.join(unity, 'Assets', '_Studio', 'Editor', 'StudioBatch.cs')), detail: 'Assets/_Studio', fix: `pnpm layout unity ${p.id}` });
+        add({ id: 'unity-studio', group: 'Unity', label: 'Studio Unity tools installed', ok: io.exists(path.join(unity, 'Assets', '_Studio', 'Editor', 'StudioBatch.cs')), detail: 'Assets/_Studio', fix: 'Setup › Create / Update Unity project' });
         let tracked = '';
         try { tracked = io.git(p.repo, ['ls-files', '--', unityRel + '/Library', unityRel + '/Temp']).trim(); } catch { /* ignore */ }
         add({ id: 'unity-ignore', group: 'Unity', label: 'Library/ and Temp/ not in git', ok: !tracked, detail: tracked ? tracked.split(/\r?\n/).slice(0, 3).join(', ') : 'ignored' });
@@ -107,16 +107,16 @@ export async function preflight(p: ProjectConfig, cfg: { studio: StudioConfig; a
       if (!acc) { add({ id: 'acc-' + target.account, group: 'Accounts', label: target.account, ok: false, detail: 'unknown account' }); continue; }
       const cli = PROVIDER_CLI[acc.provider];
       const level = primary ? 'error' : 'warn';
-      if (cli && acc.kind !== 'api_key') add({ id: 'cli-' + target.account, group: 'Accounts', label: `${cli} CLI for ${target.account}`, ok: io.which(cli), level, detail: `used by ${role}${primary ? '' : ' (fallback)'}`, fix: `install the ${cli} CLI` });
+      if (cli && acc.kind !== 'api_key') add({ id: 'cli-' + target.account, group: 'Accounts', label: `${cli} CLI for ${target.account}`, ok: io.which(cli), level, detail: `used by ${role}${primary ? '' : ' (fallback)'}`, fix: `install the ${cli} CLI (see docs/SETUP-NEW-MACHINE.md), then Re-check on Team & accounts` });
       const st = io.login(target.account);
       const loggedIn = ['logged_in', 'api_key', 'no_login'].includes(st.kind);
-      add({ id: 'login-' + target.account, group: 'Accounts', label: `${target.account} signed in`, ok: loggedIn, level: st.kind === 'unknown' ? 'warn' : level, detail: st.text, fix: acc.kind === 'api_key' ? 'store the API key (Accounts page)' : `pnpm accounts login ${target.account}` });
+      add({ id: 'login-' + target.account, group: 'Accounts', label: `${target.account} signed in`, ok: loggedIn, level: st.kind === 'unknown' ? 'warn' : level, detail: st.text, fix: acc.kind === 'api_key' ? 'Team & accounts › Save key' : 'Team & accounts › Sign in on ' + target.account });
     }
   }
 
   // MCP and Paperclip
-  for (const m of await io.mcp()) add({ id: 'mcp-' + m.name, group: 'MCP', label: m.name, ok: m.ok, level: 'warn', detail: m.detail, fix: 'Start MCP (Projects page) or pnpm layout mcp ' + p.id + ' --start' });
-  add({ id: 'paperclip', group: 'Studio', label: 'Paperclip reachable', ok: await io.paperclip(), detail: 'control plane on port 3100', fix: 'start the studio (START-STUDIO.cmd)' });
+  for (const m of await io.mcp()) add({ id: 'mcp-' + m.name, group: 'MCP', label: m.name, ok: m.ok, level: 'warn', detail: m.detail, fix: 'optional: open the Unity Editor yourself, or untick the server in Setup › MCP' });
+  add({ id: 'paperclip', group: 'Studio', label: 'Paperclip reachable', ok: await io.paperclip(), detail: 'control plane on port 3100', fix: 'run START-STUDIO.cmd' });
 
   const errors = checks.filter((c) => !c.ok && c.level === 'error');
   return { ok: !errors.length, checks, errors, warnings: checks.filter((c) => !c.ok && c.level === 'warn') };

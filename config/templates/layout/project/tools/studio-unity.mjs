@@ -154,8 +154,19 @@ if (cmd === 'editor') {
   const r = await withLock(() => run(editor, ['-batchmode', '-nographics', '-quit', '-createProject', unity], 'create'));
   if (r.code !== 0 || !existsSync(path.join(unity, 'ProjectSettings', 'ProjectVersion.txt'))) { console.log(keyLines(r.text)); fail(`createProject failed (exit ${r.code}). Log: ${r.log}`, r.code || 1); }
   console.log('Unity ' + v + ' project created: ' + unity);
+} else if (cmd === 'import') {
+  // Unity packages (.unitypackage) imported headless, one per Editor run (Unity applies one -importPackage per run reliably).
+  const files = (arg('--files') ?? '').split(';').map((f) => f.trim()).filter(Boolean);
+  if (!files.length) fail('usage: import --files "a.unitypackage;b.unitypackage"');
+  const editor = findEditor(editorVersion());
+  for (const f of files) {
+    if (!existsSync(f)) fail('not found: ' + f);
+    const r = await withLock(() => run(editor, ['-batchmode', '-nographics', '-quit', '-projectPath', unity, '-importPackage', path.resolve(f)], 'import'));
+    if (r.code !== 0) { console.log(keyLines(r.text)); fail(`import of ${path.basename(f)} failed (exit ${r.code}). Log: ${r.log}`, r.code || 1); }
+    console.log('imported ' + path.basename(f));
+  }
 } else if (cmd === 'setup') {
   await executeMethod('Studio.Editor.StudioBatch.Setup', ['-studioPackages', arg('--packages') ?? ''], 'setup');
 } else {
-  fail('commands: test | playthrough | shot <scene> <png> | open | create --version <v> | setup --packages "a;b" | editor', 64);
+  fail('commands: test | playthrough | shot <scene> <png> | create --version <v> | setup --packages "a;b" | import --files "a;b" | open | editor', 64);
 }

@@ -112,22 +112,3 @@ describe('at / progressOf', () => {
   });
 });
 
-import { renderGanttHtml } from '../src/index.js';
-describe('renderGanttHtml', () => {
-  const f = forecast([T('a', 'eng', 'M')], vel(), { eng: 1 });
-  const now = new Date('2026-12-14T00:00:00Z');
-  it('escapes titles and statuses from outside', () => {
-    const html = renderGanttHtml(f, [{ id: 'a', title: '<script>alert(1)</script> & "q"', department: 'eng', status: '<b>x' }], now);
-    expect(html).not.toContain('<script>');
-    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;q&quot;');
-    expect(html).not.toMatch(/<b>x/);
-  });
-  it('contains no scripts or external requests and shows the finish time', () => {
-    const html = renderGanttHtml(f, [{ id: 'a', title: 't', department: 'eng', status: 'todo' }], now);
-    expect(html).not.toMatch(/<script|src=|href=|http:|https:/);
-    expect(html).toContain('2026-12-14 04:00');
-  });
-  it('marks critical-path bars', () => {
-    expect(renderGanttHtml(f, [], now)).toContain('class="b crit"');
-  });
-});

@@ -26,17 +26,40 @@ ROOT/                                  e.g. D:\Games\GemDig2
 studio's runtime for this game: the frozen copy of the ai-studio engine lives there (not in ai-studio), so ai-studio stays clean
 and a ROOT can be moved to another PC (declare `ROOT:<id>` in that PC's `data/roots.yaml`).
 
-## The steps
+## One console per game
+
+| Console | Start it with | Shows |
+|---|---|---|
+| Hub, port 3200 | `start-studio.cmd` or `pnpm console` | the games of this PC (Open each), **Create game**, older projects at `/studio/legacy/` |
+| Game, port 3201, 3202... (saved in `ROOT/.studio/layout.json`) | **Open** in the hub, `ROOT\.studio\start.cmd`, or `pnpm console -- --root <ROOT>` | this game only: Overview (2D/2.5D/3D), Setup, Production, Planning, Agents, Progress, Tasks, Team & accounts, Reports |
+
+Games run side by side, each with its own console and dispatcher (they share Paperclip and the accounts' quota). The hub never runs
+a studio-layout game's flow; only that game's console does. The previous multi-project console is kept unchanged at
+`/studio/legacy/` as a fallback. The web app is built from `packages/console-ui` (Vite + Preact + TypeScript) into
+`packages/core/src/console/web-app` (committed, so no build is needed to run it; rebuild with `pnpm ui:build`).
+
+## The steps (all in the console; the commands are for scripting only)
 
 | # | Console | Command line | What happens |
 |---|---|---|---|
-| 1 | New project > **Studio layout (Unity)** | `pnpm layout init --root D:\Games\GemDig2 --name "Gem Dig 2" --unity-version 6000.3.23f1 [--base develop] [--mcp unity-mcp,blender-mcp] [--brief-file b.md] [--gdd-file g.md]` | ROOT tree, Project repo with docs/skills/agents/MCP, first commit, config in `.studio`, workspace root `ROOT:<id>`, Paperclip project + agents (console). Adds only what is missing; re-running is safe. |
-| 2 | Project page > **Create / update Unity project** | `pnpm layout unity <id>` | The exact Unity editor creates `UNITY_PROJECT_<NAME>` (`-createProject`), installs the packages (`Client.AddAndRemove`), the studio tools (`Assets/_Studio`) and the game skeleton (`Assets/_Project`, EditMode + PlayMode tests), runs the tests once, commits. Library/Temp never enter git. |
-| 3 | Project page > **Start MCP** | `pnpm layout mcp <id> --start` | Starts what can be started (UnityMCP opens the editor; blender-mcp is launched by the agent's CLI over stdio) and shows status. |
-| 4 | Fill `design/` (Brief & GDD) | edit the files, commit | The input check names every missing section (see below). |
-| 5 | **Check**, then **Start** | `pnpm layout check <id>` | Preflight (below). Start runs the same check and refuses on any blocking problem. Each run writes `Reports/checks/<time>-preflight.md`. |
+| 1 | Hub > **Create game**: ROOT by Browse, Unity version + packages, your `.unitypackage`/`.tgz` (drop or Browse, several), Master Prompt (text), GDD file (PDF / .docx / .md, read to text and checked live), MCP optional | `pnpm layout init --root D:\Games\GemDig2 --name "Gem Dig 2" --unity-version 6000.3.23f1 [--base develop] [--brief-file b.md] [--gdd-file g.md]` | ROOT tree, Project repo with docs/skills/agents, first commit, config in `.studio`, own console port, `ROOT/.studio/start.cmd`, packages copied to `.studio/imports` (outside git), the GDD original kept in `design/gdd/`. Adds only what is missing. |
+| 2 | Setup > **Create / Update Unity project** (more packages can be dropped here later) | `pnpm layout unity <id>` | The exact Unity editor, batch mode, no window: `-createProject`, packages (`Client.AddAndRemove`, `.tgz` as `file:`), each `.unitypackage` with `-importPackage`, studio tools (`Assets/_Studio`), skeleton + tests, runs EditMode tests, commits. |
+| 3 | Setup > MCP (optional) | `pnpm layout mcp <id>` | Status only. UnityMCP works when the Client has opened the Editor; the studio never opens Unity or Blender. |
+| 4 | Setup > Brief & GDD | edit `design/` | The input check names every missing section (see below). |
+| 5 | Setup > **Run check**, **Start production** | `pnpm layout check <id>` | Preflight (below). Each fix hint names the console button. Start runs the same check and refuses on any blocking problem. Writes `Reports/checks/<time>-preflight.md`. |
 
-Other commands: `pnpm layout editors` (installed Unity versions), `pnpm layout packages` (package list and defaults).
+Unity and Blender are headless for the whole flow: `tools/studio-unity.mjs` (test, playthrough, shot, import) and
+`tools/studio-blender.mjs` (render, turntable, export FBX/GLB, run a script) make every screenshot and export.
+
+## Steering a running game
+
+Planning (and Agents) show for each card what it waits for, what it unblocks, its agent/account/runs/retries/review FAILs/checks,
+the CTO direction and the last error. Per card (`POST /studio-api/flow/card {project, identifier, do}`, stored in `control.json`, read
+by the dispatcher each tick; the console never writes `state.json`):
+- `hold` / `release`: no new run while held.
+- `unpark`: a parked card (3 failed runs, 2 review FAILs, run cap) runs again with its counters reset.
+- `note` + `text`: an instruction about that card only, sent as a Client message; the CTO turns it into a direction for the card
+  (same spend/publish filter as every direction).
 
 ## What the input must contain (strict check)
 

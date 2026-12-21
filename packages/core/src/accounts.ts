@@ -13,7 +13,6 @@ import { routeSchema, type Route, type Target, providerOf, type AdapterType, typ
  *  - none: tools that need no model account (scripts, Blender headless).
  */
 export const ACCOUNT_KINDS = ['subscription', 'api_key', 'none'] as const;
-export type AccountKind = (typeof ACCOUNT_KINDS)[number];
 
 const idSchema = z.string().regex(/^[a-z][a-z0-9-]{1,39}$/, 'account id: kebab-case, 2-40 chars');
 

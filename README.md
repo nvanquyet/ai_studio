@@ -7,7 +7,9 @@ AI Studio runs a local game production team with Paperclip. The Client supplies 
 ## Start here (operator guide)
 | I want to... | Read / run |
 |---|---|
+| **Set up the machine that runs the games** | [docs/SETUP-NEW-MACHINE.md](docs/SETUP-NEW-MACHINE.md) (tools to install, accounts, Create game, Check, Start, steering) |
 | **Start everything (Windows, only Node 24+ needed)** | double-click `start-studio.cmd`, then open http://127.0.0.1:3200/studio/ and create the owner account |
+| Make a Unity game (ROOT layout, one console per game) | hub > **Create game** -- [docs/FLOW-V2.md](docs/FLOW-V2.md) |
 | Track one project, contact the CTO and manage accounts | `pnpm console -- --open` -- [docs/CONSOLE.md](docs/CONSOLE.md) |
 | Choose which login or API key each project / model uses | [docs/ACCOUNTS.md](docs/ACCOUNTS.md), `pnpm accounts list` |
 | Put a team on a game I already have (anywhere on this PC) | console > New project > **Attach an existing folder** -- [docs/PROJECTS.md](docs/PROJECTS.md) |

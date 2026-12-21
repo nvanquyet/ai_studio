@@ -60,4 +60,3 @@ export function createAuth(dataDir: string, now: () => number = Date.now) {
     },
   };
 }
-export type Auth = ReturnType<typeof createAuth>;

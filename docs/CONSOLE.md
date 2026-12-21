@@ -1,5 +1,9 @@
 # Console (the one web)
 
+> Since flow v2 the console at `/studio/` is the new app (`packages/console-ui`): a hub on port 3200 and one console per game
+> (see [FLOW-V2.md](FLOW-V2.md) and [SETUP-NEW-MACHINE.md](SETUP-NEW-MACHINE.md)). This page describes the previous console, kept
+> unchanged at `/studio/legacy/` for projects made before the studio layout.
+
 Run `pnpm console -- --port 3200` or `START-STUDIO.cmd`. Open [the Client workspace](http://127.0.0.1:3200/studio/). The authenticated root opens the workspace. Paperclip is available in the advanced tab.
 
 Read [Client flow](CLIENT-FLOW.md) for the Start and Pause behavior.

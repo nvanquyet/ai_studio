@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { connect as netConnect } from 'node:net';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, loadRoutines } from '../loader.js';
@@ -29,7 +29,10 @@ import { checkInput } from '../agency/inputCheck.js';
 import { initLayout, UNITY_PACKAGES, type LayoutInitSpec } from '../studioLayout/scaffold.js';
 import { MCP_PRESETS, mcpStatus, startMcp } from '../studioLayout/mcp.js';
 import { installedEditors, setupUnity } from '../studioLayout/unity.js';
-import { LAYOUT_GUIDE, layoutPaths } from '../layout.js';
+import { LAYOUT_GUIDE, layoutPaths, reportsDirOf } from '../layout.js';
+import { HUB_PORT, folderGuide, gameSummary, listGames, markerOf, openGameConsole, readReportFile, reportFiles, setupSteps } from './games.js';
+import { documentText, listDir, saveUpload } from './files.js';
+import { addGameImports } from '../studioLayout/scaffold.js';
 import { randomUUID } from 'node:crypto';
 import { studioDataFor } from '../ops/studioData.js';
 import { seedProjectRoutines } from '../routines/routines.js';
@@ -52,12 +55,17 @@ export interface ConsoleDeps {
   paperclipOrigin?: string;
   /** where users.json lives; when set the console requires a signed-in user (owner or viewer). Omitted = open (tests, loopback tools). */
   dataDir?: string;
+  /** Game console: this console shows and runs this one project (a studio-layout game). Omitted = the hub (lists the games). */
+  game?: string;
 }
 
 export interface ConsoleOptions { host?: string; port?: number; pollMs?: number; loginTtlMs?: number }
 export interface ConsoleHandle { server: Server; token: string; origin: string; close(): Promise<void>; port: number }
 
+// web/ = the previous multi-project console, kept as a fallback at /studio/legacy/. web-app/ = the current console (built from packages/console-ui).
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'web');
+const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'web-app');
+const APP_MIME: Record<string, string> = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ico': 'image/x-icon' };
 const MAX_BODY = 4 * 1024 * 1024;
 
 const safeEq = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
@@ -82,8 +90,12 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
 
   const config = () => {
     const c = loadConfig(deps.configDir, (d) => readdirSync(d), deps.homeDir);
-    return { ...c, routines: loadRoutines(deps.configDir, c.studio) };
+    const all = { ...c, routines: loadRoutines(deps.configDir, c.studio) };
+    // A game console sees its own game only.
+    return deps.game ? { ...all, projects: c.projects.filter((p) => p.id === deps.game), projectErrors: c.projectErrors.filter((e) => e.id === deps.game) } : all;
   };
+  /** All projects, also in a game console (the hub list and port assignment need them). */
+  const allProjects = () => loadConfig(deps.configDir, (d) => readdirSync(d), deps.homeDir).projects;
 
   // The studio's runtime data (reports, audit, backups, host-job secrets) lives under ${DATA}; older sibling folders are moved there once.
   const { vars: { DATA: dataDir }, dirs } = studioDataFor(deps.configDir);
@@ -114,6 +126,9 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
       .finally(() => { job.done = true; note([project], { area: 'project', action: kind + (job.ok ? ' done' : ' failed'), details: job.lines.slice(-8) }); });
     return job;
   };
+
+  const lastChecks = new Map<string, { ok: boolean; at: string }>();
+  let cookieName = 'studio_sid';
 
   const balances = quotaReader();
   const flow = agency(deps, config, company, () => refreshLogin());
@@ -229,6 +244,14 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
   }, pollMs); };
 
   const html = () => readFileSync(path.join(WEB, 'index.html'), 'utf8').replace('__CONSOLE_TOKEN__', token);
+  const appBuilt = () => existsSync(path.join(APP, 'index.html'));
+  const appHtml = () => readFileSync(path.join(APP, 'index.html'), 'utf8').replace('__CONSOLE_TOKEN__', token).replace('__CONSOLE_MODE__', deps.game ? 'game' : 'hub');
+  const appAsset = (res: ServerResponse, rel: string) => {
+    const abs = path.resolve(APP, rel); const back = path.relative(APP, abs);
+    if (back.startsWith('..') || path.isAbsolute(back) || !existsSync(abs)) return send(res, 404, { error: 'not found' });
+    res.writeHead(200, { 'content-type': APP_MIME[path.extname(abs)] ?? 'application/octet-stream', 'cache-control': 'public, max-age=31536000, immutable', 'x-content-type-options': 'nosniff' });
+    return void res.end(readFileSync(abs));
+  };
   const STATIC: Record<string, string> = { '/workspace.js': 'text/javascript; charset=utf-8', '/app.js': 'text/javascript; charset=utf-8', '/style.css': 'text/css; charset=utf-8', '/render.js': 'text/javascript; charset=utf-8', '/accounts.js': 'text/javascript; charset=utf-8', '/dom.js': 'text/javascript; charset=utf-8', '/tabs.js': 'text/javascript; charset=utf-8', '/viewers.js': 'text/javascript; charset=utf-8', '/pages.js': 'text/javascript; charset=utf-8', '/layout.js': 'text/javascript; charset=utf-8', '/shell.css': 'text/css; charset=utf-8', '/login.js': 'text/javascript; charset=utf-8' };
 
   // ---- one web, one port: everything that is not the console is Paperclip's own UI/API, proxied from here ----
@@ -256,11 +279,15 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
       const url = new URL(req.url ?? '/', 'http://localhost');
       let p = url.pathname;
       const cookie = Object.fromEntries(String(req.headers.cookie ?? '').split(/;\s*/).filter(Boolean).map((c) => { const i = c.indexOf('='); return [c.slice(0, i), c.slice(i + 1)]; }));
-      const me = auth ? auth.who(cookie.studio_sid) : { name: 'local', role: 'owner' as const, createdAt: '' };
-      const setCookie = (sid: string | null) => `studio_sid=${sid ?? ''}; Path=/; HttpOnly; SameSite=Strict${sid ? '; Max-Age=43200' : '; Max-Age=0'}`;
+      // Cookies are per host, not per port: each console (hub, every game) has its own cookie name.
+      const sidOf = () => cookie[cookieName];
+      const me = auth ? auth.who(sidOf()) : { name: 'local', role: 'owner' as const, createdAt: '' };
+      const setCookie = (sid: string | null) => `${cookieName}=${sid ?? ''}; Path=/; HttpOnly; SameSite=Strict${sid ? '; Max-Age=43200' : '; Max-Age=0'}`;
+      if (req.method === 'GET' && p.startsWith('/studio/assets/') && appBuilt()) return appAsset(res, p.slice('/studio/'.length));
       if (auth) {
-        if (p === '/studio/login') return send(res, 200, readFileSync(path.join(WEB, 'login.html'), 'utf8'), 'text/html; charset=utf-8');
-        if (p === '/studio/style.css' || p === '/studio/shell.css' || p === '/studio/login.js' || p === '/studio/dom.js') { /* public assets of the login page */ }
+        if (p === '/studio/login') return send(res, 200, appBuilt() ? appHtml() : readFileSync(path.join(WEB, 'login.html'), 'utf8'), 'text/html; charset=utf-8');
+        if (p === '/studio/legacy/login') return send(res, 200, readFileSync(path.join(WEB, 'login.html'), 'utf8'), 'text/html; charset=utf-8');
+        if (['/studio/legacy/style.css', '/studio/legacy/shell.css', '/studio/legacy/login.js', '/studio/legacy/dom.js'].includes(p)) { /* public assets of the legacy login page */ }
         else if (p.startsWith('/studio-api/auth/')) {
           const a = p.slice('/studio-api/auth/'.length);
           if (a === 'state') return send(res, 200, { needsSetup: auth.needsSetup(), user: me });
@@ -270,12 +297,12 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
           try {
             if (a === 'setup') { const r = auth.setup(String(b.name ?? ''), String(b.password ?? '')); res.setHeader('set-cookie', setCookie(r.sid)); return send(res, 200, { ok: true, user: r.user }); }
             if (a === 'login') { const r = auth.login(String(b.name ?? ''), String(b.password ?? ''), ip); if (!r) return send(res, 401, { error: 'Wrong user name or password.' }); res.setHeader('set-cookie', setCookie(r.sid)); return send(res, 200, { ok: true, user: r.user }); }
-            if (a === 'logout') { auth.logout(cookie.studio_sid); res.setHeader('set-cookie', setCookie(null)); return send(res, 200, { ok: true }); }
+            if (a === 'logout') { auth.logout(sidOf()); res.setHeader('set-cookie', setCookie(null)); return send(res, 200, { ok: true }); }
           } catch (e) { return send(res, 422, { error: e instanceof Error ? e.message : String(e) }); }
           return send(res, 404, { error: 'unknown' });
         } else if (!me) {
           const wantsPage = req.method === 'GET' && (p === '/' || p === '/studio/' || String(req.headers.accept ?? '').includes('text/html'));
-          if (wantsPage) { res.writeHead(302, { location: '/studio/login' }); return void res.end(); }
+          if (wantsPage) { res.writeHead(302, { location: p.startsWith('/studio/legacy') ? '/studio/legacy/login' : '/studio/login' }); return void res.end(); }
           return send(res, 401, { error: 'sign in first' });
         } else if (me.role === 'viewer' && req.method !== 'GET' && req.method !== 'HEAD') return send(res, 403, { error: 'viewers cannot change anything' });
       }
@@ -284,12 +311,45 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
       }
       if (p.startsWith('/studio-api/')) p = '/api/' + p.slice('/studio-api/'.length);
       else if (p === '/studio') { res.writeHead(302, { location: '/studio/' }); return void res.end(); }
+      else if (p === '/studio/legacy') { res.writeHead(302, { location: '/studio/legacy/' }); return void res.end(); }
       else if (p === '/studio/') p = '/';
       else if (p.startsWith('/studio/')) p = p.slice('/studio'.length);
       else return proxy(req, res);
       if (req.method === 'GET') {
-        if (p === '/') return send(res, 200, html(), 'text/html; charset=utf-8');
+        if (p === '/') return send(res, 200, appBuilt() ? appHtml() : html(), 'text/html; charset=utf-8');
+        if (p === '/legacy/') return send(res, 200, html(), 'text/html; charset=utf-8');
+        if (p.startsWith('/legacy/') && STATIC[p.slice('/legacy'.length)]) return send(res, 200, readFileSync(path.join(WEB, p.slice('/legacy/'.length)), 'utf8'), STATIC[p.slice('/legacy'.length)]);
         if (STATIC[p]) return send(res, 200, readFileSync(path.join(WEB, p.slice(1)), 'utf8'), STATIC[p]);
+        if (p === '/api/app') {
+          const game = deps.game ? config().projects.find((x) => x.id === deps.game) ?? null : null;
+          return send(res, 200, { mode: deps.game ? 'game' : 'hub', me, port, hubUrl: `http://127.0.0.1:${HUB_PORT}/studio/`,
+            game: game ? { id: game.id, name: game.name, root: game.layout?.root ?? null, repo: game.repo, engine: game.engine, engineVersion: game.engineVersion ?? null, baseBranch: game.baseBranch, layout: game.layout ? layoutPaths(game.layout) : null } : null });
+        }
+        if (p === '/api/games') {
+          const all = allProjects();
+          const games = await listGames(all);
+          return send(res, 200, { games: games.map((g) => ({ ...g, flow: gameSummary(all.find((x) => x.id === g.id)!, vars()) })), legacy: all.filter((x) => !x.layout).map((x) => ({ id: x.id, name: x.name, repo: x.repo })) });
+        }
+        if (p === '/api/fs/list') {
+          // The user's own disk (console bound to 127.0.0.1): folder names, plus files with the asked extensions.
+          const exts = (url.searchParams.get('ext') ?? '').split(',').map((x) => x.trim()).filter((x) => /^\.[a-z0-9]{1,14}$/i.test(x));
+          try { return send(res, 200, listDir(url.searchParams.get('path') || null, exts, Object.entries(vars().roots).map(([label, dir]) => ({ label, path: dir })))); }
+          catch (e) { return send(res, 404, { error: e instanceof Error ? e.message : String(e) }); }
+        }
+        if (p === '/api/game/setup') {
+          const game = config().projects.find((x) => x.id === (deps.game ?? url.searchParams.get('project')));
+          if (!game?.layout) return send(res, 404, { error: 'not a studio-layout game' });
+          const last = lastChecks.get(game.id) ?? null;
+          return send(res, 200, { steps: setupSteps(game, flow.brief(game), await mcpStatus(game.mcp), last), brief: flow.brief(game), guide: folderGuide(), editors: installedEditors(), imports: markerOf(game.layout.root)?.imports ?? [] });
+        }
+        if (p === '/api/reports') {
+          const game = config().projects.find((x) => x.id === (deps.game ?? url.searchParams.get('project')));
+          if (!game) return send(res, 404, { error: 'unknown project' });
+          const dir = reportsDirOf(game) ?? path.join(dataDir, 'reports', game.id);
+          const file = url.searchParams.get('file');
+          try { return file ? send(res, 200, { file, text: readReportFile(dir, file) }) : send(res, 200, { dir, files: reportFiles(dir) }); }
+          catch (e) { return send(res, 404, { error: e instanceof Error ? e.message : String(e) }); }
+        }
         if (p === '/api/flow/brief') {
           const project = config().projects.find((x) => x.id === url.searchParams.get('project'));
           if (!project) return send(res, 404, { error: 'unknown project' });
@@ -370,12 +430,41 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
       }
       if (req.method === 'POST') {
         if (!writeOk(req)) return send(res, 403, { error: 'missing or wrong console token / origin' });
+        if (p === '/api/upload') {
+          // Drag and drop: the file body is streamed to ${DATA}/uploads (Unity packages can be gigabytes); answers its path on disk.
+          try { return send(res, 200, await saveUpload(req, dataDir, url.searchParams.get('name') ?? '')); }
+          catch (e) { return send(res, 422, { error: e instanceof Error ? e.message : String(e) }); }
+        }
         const body = (await readBody(req)) as Record<string, unknown>;
+        if (p === '/api/layout/gdd-text') {
+          try { const file = String(body.path ?? ''); return send(res, 200, { name: path.basename(file), text: await documentText(file) }); }
+          catch (e) { return send(res, 422, { error: e instanceof Error ? e.message : String(e) }); }
+        }
+        if (p === '/api/game/imports') {
+          const game = config().projects.find((x) => x.id === (deps.game ?? body.project));
+          if (!game?.layout) return send(res, 404, { error: 'not a studio-layout game' });
+          try {
+            const files = Array.isArray(body.files) ? body.files.map(String) : [];
+            const list = addGameImports(game.layout.root, files);
+            note([game.id], { area: 'project', action: `${files.length} Unity package(s) added for import`, details: files.map((f) => path.basename(f)) });
+            return send(res, 200, { imports: list });
+          } catch (e) { return send(res, 422, { error: e instanceof Error ? e.message : String(e) }); }
+        }
 
         if (p === '/api/flow/check') {
           const project = config().projects.find((x) => x.id === body.project);
           if (!project) return send(res, 422, { error: 'unknown project' });
-          try { return send(res, 200, await flow.check(project)); } catch (error) { return refused(res, error); }
+          try { const r = await flow.check(project); lastChecks.set(project.id, { ok: r.ok, at: new Date().toISOString() }); return send(res, 200, r); } catch (error) { return refused(res, error); }
+        }
+        let og = /^\/api\/games\/([a-z][a-z0-9-]{1,31})\/open$/.exec(p);
+        if (og) {
+          if (deps.game) return send(res, 409, { error: 'open games from the hub' });
+          const games = await listGames(allProjects());
+          const g = games.find((x) => x.id === og![1]);
+          if (!g) return send(res, 404, { error: 'unknown game' });
+          if (!g.open) openGameConsole(path.resolve(deps.configDir, '..'), g.root, g.port);
+          note([g.id], { area: 'project', action: g.open ? 'game console already open' : 'game console started on port ' + g.port });
+          return send(res, 200, { url: g.url, started: !g.open });
         }
         if (p === '/api/layout/input-check') return send(res, 200, checkInput({ brief: String(body.brief ?? ''), gdd: String(body.gdd ?? '') }));
         if (p === '/api/layout/init') {
@@ -383,6 +472,8 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
           let made; const steps: string[] = [];
           try {
             const v = vars();
+            // GDD as a file (pdf, docx, md): its text becomes design/gdd/GDD.md, the original sits next to it.
+            if (typeof body.gddFile === 'string' && body.gddFile) { body.gdd = await documentText(body.gddFile); body.gddSource = body.gddFile; }
             made = initLayout(body as unknown as LayoutInitSpec, { configDir: deps.configDir, studio: config().studio, vars: v, saveRoot: (name, dir) => pathVarsFor(deps.configDir, process.env, saveRoot(v.DATA, name, dir)) });
             steps.push(...made.lines);
           } catch (e) { return send(res, 422, { error: e instanceof Error ? e.message : String(e) }); }
@@ -611,7 +702,7 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
   // WebSocket upgrades (Paperclip's live updates) are tunnelled byte for byte; the console itself has none.
   server.on('upgrade', (req, socket, head) => {
     if (!hostOk(req) || (req.url ?? '').startsWith('/studio')) return void socket.destroy();
-    if (auth) { const sid = /(?:^|;\s*)studio_sid=([^;]+)/.exec(String(req.headers.cookie ?? ''))?.[1]; if (!auth.who(sid)) return void socket.destroy(); }
+    if (auth) { const sid = new RegExp('(?:^|;\\s*)' + cookieName + '=([^;]+)').exec(String(req.headers.cookie ?? ''))?.[1]; if (!auth.who(sid)) return void socket.destroy(); }
     const up = netConnect(Number(upstream.port), upstream.hostname, () => {
       const lines = [`${req.method} ${req.url} HTTP/1.1`, ...Object.entries(upstreamHeaders(req)).flatMap(([k, v]) => (v === undefined ? [] : Array.isArray(v) ? v.map((x) => `${k}: ${x}`) : [`${k}: ${v}`])), '', ''];
       up.write(lines.join('\r\n')); if (head.length) up.write(head);
@@ -622,6 +713,7 @@ export async function startConsole(deps: ConsoleDeps, opts: ConsoleOptions = {})
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve); });
   port = (server.address() as { port: number }).port;
   allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+  cookieName = 'studio_sid_' + port;
   const recover = () => { try { flow.restore(); } catch (err) { console.error('Flow restore', err); } };
   recover();
   const watchdog = setInterval(recover, 15000);

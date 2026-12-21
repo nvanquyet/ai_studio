@@ -1,6 +1,5 @@
 import { h, clear, post, get, toast } from './dom.js';
 import { renderTaskDetail } from './tabs.js';
-import { layoutPanel, renderChecks } from './layout.js';
 
 const time = (iso) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const tag = (s) => h('span', { class: 'tag ' + (['running','merged','done'].includes(s) ? 'ok' : ['blocked','error','quota'].includes(s) ? 'bad' : 'mut') }, s.replaceAll('_',' '));
@@ -99,7 +98,7 @@ export function workspace(el, snap, go) {
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.isComposing) { event.preventDefault(); send.click(); }
     });
     const slot = (id) => h('div', { id });
-    el.append(slot('overviewTitle'),slot('meters'),slot('clientGate'),slot('checkResult'),slot('layoutBox'),
+    el.append(slot('overviewTitle'),slot('meters'),slot('clientGate'),slot('checkResult'),
       h('div', { class: 'projectGrid' },
         h('div', {}, slot('roadmap'),slot('inspect'),slot('teamLive')),
         h('div', {}, h('section', { class: 'panel chat' }, h('h3', {}, 'CTO Agent'),slot('messages'),input,send,slot('chatHint')),slot('resources'),slot('events'))));
@@ -122,9 +121,6 @@ export function workspace(el, snap, go) {
         catch (e) { toast(e.message, true); }
         ev.target.disabled = false;
       } }, 'Check'), action)));
-  // The layout panel keeps its own state (Unity job log): built once per project, not on every snapshot.
-  const lb = el.querySelector('#layoutBox');
-  if (f.layout && !f.readOnly && lb.dataset.project !== project) { lb.dataset.project = project; fill('layoutBox', layoutPanel(project, f.layout)); }
   fill('meters', meter('Overall · to ship', f.overall, '5 production phases · equal weight'),
     meter(phase ? 'Phase ' + f.phase : 'Phase 0 · Intake', phase?.percent, phase ? phase.done + ' of ' + phase.total + ' merged' : f.ready ? 'Brief and GDD loaded' : 'Waiting for project input'),
     meter('Issued batch', f.tasks.length ? Math.round(done / f.tasks.length * 1000) / 10 : null, done + ' of ' + f.tasks.length + ' issues done'));
@@ -175,4 +171,14 @@ export function workspace(el, snap, go) {
     return (agents.length ? agents : [{ label: r.role, status: 'idle' }]).map((a) => h('div', { class:'spread' },
       h('span', {}, a.label), tag(!r.active ? 'deferred' : f.busy === r.role ? 'running' : f.quota[r.account] > Date.now() ? 'quota' : a.status)));
   }))));
+}
+
+const good = 'color:var(--ok, #2a7)'; const bad = 'color:var(--bad, #c33)';
+/** Preflight result (the same check that gates Start). */
+function renderChecks(el, r) {
+  clear(el).append(h('h4', { style: r.ok ? good : bad }, r.ok ? 'READY to Start' : `${r.errors.length} blocking problem(s)`, ` · ${r.warnings.length} warning(s)`),
+    h('table', {}, h('tbody', {}, r.checks.map((c) => h('tr', {},
+      h('td', { style: c.ok ? good : c.level === 'error' ? bad : '' }, c.ok ? 'OK' : c.level === 'error' ? 'FAIL' : 'WARN'),
+      h('td', { class: 'small muted' }, c.group), h('td', { class: 'small' }, c.label), h('td', { class: 'small' }, c.detail, !c.ok && c.fix ? h('div', { class: 'muted' }, 'Fix: ' + c.fix) : null))))),
+    r.report ? h('p', { class: 'small muted' }, 'Saved: ' + r.report) : null);
 }

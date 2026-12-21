@@ -17,6 +17,8 @@
     "seed": "pnpm --filter @ai-studio/core exec tsx src/cli/seed-company.ts",
     "setup-project": "pnpm --filter @ai-studio/core exec tsx src/cli/setup-project.ts",
     "layout": "pnpm --filter @ai-studio/core exec tsx src/cli/layout.ts",
+    "ui:build": "pnpm --filter @ai-studio/console-ui build",
+    "ui:dev": "pnpm --filter @ai-studio/console-ui dev",
     "intake": "pnpm --filter @ai-studio/core exec tsx src/cli/intake.ts",
     "merge": "pnpm --filter @ai-studio/core exec tsx src/cli/merge.ts",
     "import-skills": "pnpm --filter @ai-studio/core exec tsx src/cli/import-skills.ts",

@@ -126,7 +126,7 @@ export async function tick(dir: string, injected?: { api: PaperclipApi; model: t
     if (budget) {
       budget.runs = (budget.runs ?? 0) + 1;
       if (budget.runs > RUN_CAP) {
-        budget.parkedAt = ctrl.revision;
+        budget.parkedAt = ctrl.revision; budget.parkedOn = Date.now();
         log(issue.identifier + ' · parked after ' + RUN_CAP + ' runs (no more paid runs until a new Client intent)');
         note('ops', issue.identifier + ' parked after ' + RUN_CAP + ' runs', [budget.error ?? 'no error recorded']);
         return;
@@ -306,7 +306,12 @@ export async function tick(dir: string, injected?: { api: PaperclipApi; model: t
         if (row.status === 'in_review') await patch(row, { status: 'done', comment: 'Merged ' + e.merged });
         return;
       }
-      if (e.parkedAt !== undefined) { if (e.parkedAt === ctrl.revision) return; delete e.parkedAt; delete e.parkedWhy; e.runs = 0; e.reviewFails = 0; }
+      if (ctrl.hold?.includes(row.identifier)) return; // held by the Client from the console
+      if (e.parkedAt !== undefined) {
+        const released = (ctrl.unpark?.[row.identifier] ?? 0) > (e.parkedOn ?? 0);
+        if (e.parkedAt === ctrl.revision && !released) return;
+        delete e.parkedAt; delete e.parkedOn; delete e.parkedWhy; e.runs = 0; e.reviewFails = 0;
+      }
       if (e.retryAt && e.retryAt > Date.now()) return;
       const authorizeRetry = (route: Target) => {
         if (r.accounts.accounts[route.account]?.kind !== 'api_key') return true;
@@ -405,7 +410,7 @@ export async function tick(dir: string, injected?: { api: PaperclipApi; model: t
         e.error = secretFree(describe(err)); e.retryAt = Date.now() + retry;
         // Parked: a review failed twice, or the same error came back BREAKER.card times. No more runs until a new Client intent.
         const park = (why: string) => {
-          e.parkedAt = ctrl.revision; e.parkedWhy = why;
+          e.parkedAt = ctrl.revision; e.parkedOn = Date.now(); e.parkedWhy = why;
           log(row.identifier + ' · PARKED · ' + why.slice(0, 300));
           step('ops', row.identifier + ' parked', why + '\n\nThe card gets no more runs until the Client sends a new message or input (that unparks every card).');
         };

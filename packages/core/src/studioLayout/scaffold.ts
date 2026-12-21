@@ -6,6 +6,7 @@ import { realGit } from '../gate/git.js';
 import { LAYOUT_GUIDE, layoutDirs, layoutPaths, unityDirName, type ProjectLayout } from '../layout.js';
 import { isInside } from '../pathGuard.js';
 import { localProjectFile, ROOT_NAME, type PathVars } from '../paths.js';
+import { portOf, startScript } from '../console/games.js';
 import { setReportDir, writeStepReport } from '../ops/changeReport.js';
 import { mcpJson, presetServers, MCP_PRESETS } from './mcp.js';
 
@@ -23,7 +24,7 @@ export const UNITY_PACKAGES: { id: string; label: string; on: boolean; note?: st
   { id: 'com.unity.render-pipelines.universal', label: 'Universal RP', on: false, note: 'assign the pipeline asset in Graphics settings after setup' },
   { id: 'com.unity.cinemachine', label: 'Cinemachine', on: false },
   { id: 'com.unity.ai.navigation', label: 'AI Navigation', on: false },
-  { id: MCP_PRESETS[0]!.unityPackage!, label: 'MCP for Unity (UnityMCP)', on: true, note: 'needed for the UnityMCP server' },
+  { id: MCP_PRESETS[0]!.unityPackage!, label: 'MCP for Unity (UnityMCP)', on: false, note: 'only if you use UnityMCP with the Editor you open yourself' },
 ];
 
 export interface LayoutInitSpec {
@@ -37,6 +38,10 @@ export interface LayoutInitSpec {
   /** MCP preset ids (unity-mcp, blender-mcp) and/or custom servers. */
   mcp?: (string | McpServer)[];
   brief?: string; gdd?: string; reference?: string;
+  /** The GDD file as the client gave it (pdf, docx, md): copied to design/gdd/ next to GDD.md (its text). */
+  gddSource?: string;
+  /** .unitypackage / .tgz files to import into the Unity project in step 2 (copied to ROOT/.studio/imports). */
+  imports?: string[];
   profile?: string;
   folders?: Partial<Pick<ProjectLayout, 'project' | 'modeling' | 'uiux' | 'screenshots' | 'reports'>>;
 }
@@ -49,7 +54,7 @@ export interface LayoutContext {
   saveRoot: (name: string, dir: string) => PathVars;
 }
 export interface LayoutInitResult { id: string; root: string; repo: string; unity: string; configFile: string; created: string[]; kept: string[]; lines: string[]; report: string }
-export interface LayoutMarker { version: 1; id: string; name: string; project: string; unity: string; modeling: string; uiux: string; screenshots: string; reports: string; unityVersion: string; packages: string[]; createdAt: string }
+export interface LayoutMarker { version: 1; id: string; name: string; project: string; unity: string; modeling: string; uiux: string; screenshots: string; reports: string; unityVersion: string; packages: string[]; createdAt: string; port?: number; imports?: string[] }
 
 const VERSION_RE = /^\d{4}\.\d+\.\d+[abfp]\d+$/;
 export const slugOf = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+/, '').slice(0, 32).replace(/-+$/, '');
@@ -110,7 +115,7 @@ export function initLayout(spec: LayoutInitSpec, ctx: LayoutContext): LayoutInit
   const lp = layoutPaths(layout);
   const base = spec.baseBranch?.trim() || 'main';
   const packages = spec.packages ?? prior?.packages ?? UNITY_PACKAGES.filter((p) => p.on).map((p) => p.id);
-  const mcp: McpServer[] = [...presetServers((spec.mcp ?? ['unity-mcp']).filter((m): m is string => typeof m === 'string')), ...(spec.mcp ?? []).filter((m): m is McpServer => typeof m !== 'string')];
+  const mcp: McpServer[] = [...presetServers((spec.mcp ?? []).filter((m): m is string => typeof m === 'string')), ...(spec.mcp ?? []).filter((m): m is McpServer => typeof m !== 'string')];
   const profile = spec.profile ?? 'build';
   if (!(profile in ctx.studio.profiles)) throw Error(`Unknown profile "${profile}".`);
   const departments = ctx.studio.profiles[profile]!;
@@ -133,6 +138,11 @@ export function initLayout(spec: LayoutInitSpec, ctx: LayoutContext): LayoutInit
     if (existsSync(file)) { kept.push(path.join(f.project, rel)); continue; }
     mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, text.trim() + '\n'); created.push(path.join(f.project, rel));
   }
+  if (spec.gddSource) {
+    const dest = path.join(projectDir, 'design', 'gdd', path.basename(spec.gddSource));
+    if (!existsSync(dest) && path.resolve(spec.gddSource) !== dest) { mkdirSync(path.dirname(dest), { recursive: true }); cpSync(spec.gddSource, dest); created.push(path.join(f.project, 'design', 'gdd', path.basename(dest))); }
+  }
+  const imported = addImports(root, spec.imports ?? [], created);
   // Root folders keep their own names: map the template's default folder names to the chosen ones.
   const rootTpl = path.join(t, 'root');
   for (const [tplName, real] of [['Modeling', f.modeling], ['UI-UX', f.uiux], ['Screenshots', f.screenshots], ['Reports', f.reports]] as const) {
@@ -149,9 +159,14 @@ export function initLayout(spec: LayoutInitSpec, ctx: LayoutContext): LayoutInit
   copySkills(path.join(ctx.configDir, '..'), departments, projectDir, created, kept, f.project);
   write('codegraph.json', JSON.stringify({ include: [unity + '/Assets/**/*.cs'], exclude: ['**/Library/**', '**/Temp/**', '**/.git/**'] }, null, 2) + '\n');
 
-  const marker: LayoutMarker = { version: 1, id, name, project: f.project, unity, modeling: f.modeling, uiux: f.uiux, screenshots: f.screenshots, reports: f.reports, unityVersion: spec.unityVersion, packages, createdAt: prior?.createdAt ?? new Date().toISOString() };
+  const marker: LayoutMarker = {
+    imports: [...new Set([...(prior?.imports ?? []), ...imported])], version: 1, id, name, project: f.project, unity, modeling: f.modeling, uiux: f.uiux, screenshots: f.screenshots, reports: f.reports, unityVersion: spec.unityVersion, packages, createdAt: prior?.createdAt ?? new Date().toISOString() };
+  // Each game has its own console port (one console per game; several can run side by side).
+  marker.port = prior?.port ?? portOf(root, Object.values(ctx.vars.roots).filter((r) => path.resolve(r) !== root));
   mkdirSync(path.dirname(markerFile), { recursive: true });
   writeFileSync(markerFile, JSON.stringify(marker, null, 2) + '\n');
+  const starter = path.join(root, '.studio', 'start.cmd');
+  writeFileSync(starter, startScript(path.resolve(ctx.configDir, '..'), name, marker.port));
 
   if (!existsSync(path.join(projectDir, '.git'))) { realGit(projectDir, ['init', '-q', '-b', base]); lines.push(`git repo initialised (${base})`); }
   realGit(projectDir, ['add', '-A']);
@@ -228,4 +243,30 @@ function copySkills(install: string, departments: string[], projectDir: string, 
   }
   const readme = path.join(projectDir, 'skills', 'README.md');
   if (!existsSync(readme)) { mkdirSync(path.dirname(readme), { recursive: true }); writeFileSync(readme, index.join('\n') + '\n'); created.push(path.join(label, 'skills', 'README.md')); }
+}
+
+export const IMPORT_EXTS = ['.unitypackage', '.tgz'];
+/** Copy Unity packages into ROOT/.studio/imports (outside git: they can be large). Returns the file names. */
+export function addImports(root: string, files: readonly string[], created: string[] = []): string[] {
+  const dir = path.join(root, '.studio', 'imports');
+  const names: string[] = [];
+  for (const f of files) {
+    const abs = path.resolve(f);
+    if (!IMPORT_EXTS.some((e) => abs.toLowerCase().endsWith(e))) throw Error(`${path.basename(abs)}: only ${IMPORT_EXTS.join(' / ')} can be imported`);
+    if (!existsSync(abs) || !statSync(abs).isFile()) throw Error(`not found: ${abs}`);
+    mkdirSync(dir, { recursive: true });
+    const dest = path.join(dir, path.basename(abs));
+    if (!existsSync(dest) || statSync(dest).size !== statSync(abs).size) { cpSync(abs, dest); created.push(path.join('.studio', 'imports', path.basename(abs))); }
+    names.push(path.basename(abs));
+  }
+  return names;
+}
+/** Record more imports on an existing game (the next Unity step imports them). */
+export function addGameImports(root: string, files: readonly string[]): string[] {
+  const markerFile = path.join(root, '.studio', 'layout.json');
+  const m = JSON.parse(readFileSync(markerFile, 'utf8')) as LayoutMarker;
+  const names = addImports(root, files);
+  m.imports = [...new Set([...(m.imports ?? []), ...names])];
+  writeFileSync(markerFile, JSON.stringify(m, null, 2) + '\n');
+  return m.imports;
 }

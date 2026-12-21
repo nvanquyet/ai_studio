@@ -18,11 +18,15 @@ export interface RunResult { code: number; out: string }
 export type Runner = (cmd: string, args: string[], cwd: string) => Promise<RunResult>;
 
 /** The node commands of the step, in order. Pure. */
-export function unityCommands(version: string, packages: readonly string[]): Cmd[] {
+export function unityCommands(version: string, packages: readonly string[], imports: readonly string[] = []): Cmd[] {
   const tool = 'tools/studio-unity.mjs';
+  // .tgz = a UPM package (added to the manifest as file:...); .unitypackage = assets imported with -importPackage. All headless.
+  const tgz = imports.filter((f) => f.toLowerCase().endsWith('.tgz')).map((f) => 'file:' + f.replace(/\\/g, '/'));
+  const legacy = imports.filter((f) => f.toLowerCase().endsWith('.unitypackage'));
   return [
-    { label: 'Create the Unity project (Unity -createProject)', args: [tool, 'create', '--version', version] },
-    { label: 'Studio setup: folders, Main scene, Build Settings, packages', args: [tool, 'setup', '--packages', packages.join(';')] },
+    { label: 'Create the Unity project (Unity -createProject, no window)', args: [tool, 'create', '--version', version] },
+    { label: 'Studio setup: folders, Main scene, Build Settings, packages', args: [tool, 'setup', '--packages', [...packages, ...tgz].join(';')] },
+    ...(legacy.length ? [{ label: `Import ${legacy.length} Unity package(s)`, args: [tool, 'import', '--files', legacy.join(';')] }] : []),
     { label: 'EditMode tests (proves the project compiles and imports)', args: [tool, 'test'] },
   ];
 }
@@ -79,7 +83,8 @@ export async function setupUnity(p: ProjectConfig, o: { configDir: string; dataD
   // The runner script must exist in the repo (it is part of the layout); restore it if someone deleted it.
   const tool = path.join(l.project, 'tools', 'studio-unity.mjs');
   if (!existsSync(tool)) throw Error(`${tool} is missing: run the layout init again (it only adds missing files).`);
-  const cmds = unityCommands(p.engineVersion, marker.packages);
+  const imports = (marker.imports ?? []).map((n) => path.join(l.studio, 'imports', n)).filter((f) => existsSync(f));
+  const cmds = unityCommands(p.engineVersion, marker.packages, imports);
   let ok = true;
   for (const [i, c] of cmds.entries()) {
     if (i === 1) {

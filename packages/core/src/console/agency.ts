@@ -34,8 +34,11 @@ export function agency(deps: ConsoleDeps, config: () => LoadedConfig, company: (
     child.on('error', (err) => appendFileSync(path.join(dir,'runner.log'), String(err)));
     child.once('close', () => running.delete(dir));
   };
+  // Which projects this console process runs: a game console runs its game; the hub runs only projects without a layout
+  // (a layout game is run by its own console, so a dispatcher never runs twice).
+  const owns = (p: ProjectConfig) => deps.game ? p.id === deps.game : !p.layout;
   const restore = () => {
-    for (const p of config().projects) {
+    for (const p of config().projects.filter(owns)) {
       const dir = root(p);
       if (p.access !== 'write' || !existsSync(path.join(dir,'engine.json'))) continue;
       const c = control(dir, p.id);
@@ -82,13 +85,30 @@ export function agency(deps: ConsoleDeps, config: () => LoadedConfig, company: (
       if (!text || text.length > 6000) throw Error('Intent must be 1–6000 characters');
       c.messages.push({ text, id: randomUUID(), at: new Date().toISOString(), revision: c.revision + 1 });
       c.revision++;
+    } else if (action === 'card') {
+      // Per-card control from the console: hold / release a card, take it out of park, or send it an instruction (through the CTO, who
+      // turns it into a direction for that card so the spend/publish filter and the plan stay in one place).
+      const id = String(body.identifier ?? '');
+      if (!/^[A-Z][A-Z0-9]{0,9}-\d{1,6}$|^WP-\d{1,4}$/.test(id)) throw Error('Unknown card');
+      const what = String(body.do ?? '');
+      if (what === 'hold') c.hold = [...new Set([...(c.hold ?? []), id])];
+      else if (what === 'release') c.hold = (c.hold ?? []).filter((x) => x !== id);
+      else if (what === 'unpark') c.unpark = { ...(c.unpark ?? {}), [id]: Date.now() };
+      else if (what === 'note') {
+        const text = String(body.text ?? '').trim();
+        if (!text || text.length > 2500) throw Error('Instruction must be 1–2500 characters');
+        c.messages.push({ text: `About ${id} only: ${text}`, id: randomUUID(), at: new Date().toISOString(), revision: c.revision + 1 });
+        c.revision++;
+      } else throw Error('Unknown card action');
     } else if (action === 'grant') {
       const gate = stateOf(dir).gate;
       if (!gate || body.key !== gate.key || !c.running) throw Error('Expired Client decision');
       c.grants.push(gate.key);
     } else if (action === 'start') {
       if (starting.size) throw Error('Start already in progress');
-      const other = config().projects.find((x) => x.id !== p.id && control(root(x), x.id).running && !stateOf(root(x)).finished);
+      if (!owns(p)) throw Error('Start ' + p.name + ' from its own console (Games > Open), not from here');
+      // Games run side by side, each in its own console; the hub keeps one older (non-layout) project at a time.
+      const other = config().projects.find((x) => x.id !== p.id && owns(x) && !x.layout && !p.layout && control(root(x), x.id).running && !stateOf(root(x)).finished);
       if (other) throw Error('Pause ' + other.name + ' before starting this project');
       const input = readBrief(dir, p);
       if (!input.brief.trim() || !input.gdd.trim()) throw Error('Please provide the Master Prompt and GDD');
@@ -132,15 +152,21 @@ export function agency(deps: ConsoleDeps, config: () => LoadedConfig, company: (
     const routes = routesFor(cfg.studio, cfg.accounts, p);
     const nodes = items.map((x) => {
       const id = s.issued[x.id];
-      return { ...x, issue: id, identifier: id ? s.tasks[id]?.identifier : null,
-        status: completed(s,x.id) ? 'merged' : (issues.find((i) => i.id === id)?.status ?? 'planned') };
+      const e = id ? s.tasks[id] : undefined;
+      // What the console shows of a card's work: who runs it, how many runs, where it is held up, the CTO's direction.
+      const work = e ? { worker: e.worker, account: e.account, branch: e.branch, runs: e.runs ?? 0, retries: e.retries ?? 0, reviewFails: e.reviewFails ?? 0,
+        lastRun: e.lastRun, error: e.error?.slice(0, 600), retryAt: e.retryAt, parked: e.parkedAt !== undefined ? (e.parkedWhy ?? 'parked') : null,
+        held: (c.hold ?? []).includes(e.identifier), checks: e.checks ? { test: e.checks.test, review: e.checks.review, cto: e.checks.cto } : undefined,
+        direction: e.direction?.text, files: e.files?.length ?? 0 } : null;
+      return { ...x, issue: id, identifier: id ? e?.identifier ?? null : null, work,
+        status: completed(s,x.id) ? 'merged' : e?.parkedAt !== undefined ? 'parked' : (issues.find((i) => i.id === id)?.status ?? 'planned') };
     });
     const input = readBrief(dir,p);
     const chat = [...c.messages.map((x) => ({ ...x, who: 'Client', pending: (x.revision ?? c.revision) > s.planned })), ...s.responses.map((x) => ({ ...x, who: 'CTO Agent' }))].sort((a,b) => a.at.localeCompare(b.at));
     return {
       running: c.running && !s.finished, readOnly: p.access === 'read-only', phase: s.phase, finished: s.finished,
       pending: c.revision !== s.planned, pendingCount: c.messages.filter((x) => (x.revision ?? c.revision) > s.planned).length, busy: s.busy, error: s.error, gate: s.gate, log: s.log.slice(-20), chat,
-      quota: s.quota, tokens: s.tokens, nodes, autoPaused: s.autoPaused ?? null, down: s.down ?? {},
+      quota: s.quota, tokens: s.tokens, nodes, hold: c.hold ?? [], autoPaused: s.autoPaused ?? null, down: s.down ?? {},
       parked: Object.values(s.tasks).filter((e) => e.parkedAt !== undefined && !e.merged).map((e) => ({ identifier: e.identifier, why: e.parkedWhy ?? e.error?.slice(0, 300) ?? '' })),
       layout: p.layout ? { root: p.layout.root, unity: p.layout.unity ?? null } : null, ...progress(items, s), ready: !!(input.brief.trim() && input.gdd.trim()),
       roles: Object.entries(routes).map(([role,t]) => ({ role, account: t.account, model: t.model,

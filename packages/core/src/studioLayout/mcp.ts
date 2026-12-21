@@ -10,13 +10,12 @@ export interface McpPreset extends McpServer { id: string; label: string; unityP
 export const MCP_PRESETS: McpPreset[] = [
   {
     id: 'unity-mcp', label: 'UnityMCP (Editor bridge)', name: 'UnityMCP', url: 'http://localhost:8080/mcp', args: [],
-    start: 'node tools/studio-unity.mjs open',
     unityPackage: 'https://github.com/CoplayDev/unity-mcp.git?path=/MCPForUnity',
-    note: 'The MCP for Unity package runs the server inside the Editor: "Start MCP" opens the Editor on the project; if the window shows the server stopped, press Start in Window > MCP for Unity. One Editor per project.',
+    note: 'Optional. Works only while YOU have the Unity Editor open on the project (the studio never opens it). The flow does not need it: setup, tests, screenshots and imports run headless through tools/studio-unity.mjs.',
   },
   {
     id: 'blender-mcp', label: 'Blender MCP', name: 'blender', command: 'uvx', args: ['blender-mcp'],
-    note: 'Needs uv (uvx) and Blender running with the blender-mcp add-on enabled (it listens on port 9876). The agent CLI starts the uvx server itself.',
+    note: 'Optional. Needs uv (uvx) and Blender opened by you with the blender-mcp add-on. The flow does not need it: renders and exports run headless through tools/studio-blender.mjs.',
   },
 ];
 

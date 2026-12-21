@@ -19,7 +19,6 @@ export * from './security/vault.js';
 export * from './security/hashChain.js';
 export * from './ops/bundle.js';
 export * from './forecast/forecast.js';
-export * from './forecast/render.js';
 export * from './gate/cto.js';
 export * from './accounts.js';
 export * from './gate/ctoFlow.js';

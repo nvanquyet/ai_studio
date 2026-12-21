@@ -1,6 +1,5 @@
 // Pages: New project wizard, Usage & budget, Users & access.
 import { upload } from './workspace.js';
-import { renderLayoutWizard } from './layout.js';
 import { h, clear, get, post, toast } from './dom.js';
 
 const usd = (n) => '$' + (n ?? 0).toFixed(n >= 100 ? 0 : 2);
@@ -26,10 +25,9 @@ export async function renderNewProject(el, { onCreated }) {
     el.append(h('div', { class: 'pagehead' }, h('div', {}, h('h2', {}, 'New project'), h('p', {}, 'A project is one game: its own repo, agents, tasks, budget and dashboard. The repo can live anywhere on this PC; the studio only coordinates it.'))));
     el.append(h('div', { class: 'choices', style: 'margin-bottom:12px' },
       h('div', { class: 'choice' + (s.mode === 'create' ? ' on' : ''), onclick: () => { s.mode = 'create'; draw(); } }, h('b', {}, 'Create a new repo'), h('small', {}, 'scaffold + git init')),
-      h('div', { class: 'choice' + (s.mode === 'layout' ? ' on' : ''), onclick: () => { s.mode = 'layout'; draw(); } }, h('b', {}, 'Studio layout (Unity)'), h('small', {}, 'ROOT/{Project, Modeling, UI-UX, Screenshots, Reports}; recommended')),
       h('div', { class: 'choice' + (s.mode === 'attach' ? ' on' : ''), onclick: () => { s.mode = 'attach'; draw(); } }, h('b', {}, 'Attach an existing folder'), h('small', {}, 'a game you already have; nothing is written into it'))));
     if (s.mode === 'attach') { el.append(h('div', { class: 'panel' }, attach())); return; }
-    if (s.mode === 'layout') { const box = h('div'); el.append(box); renderLayoutWizard(box, { onCreated }); return; }
+    el.append(h('p', { class: 'notice' }, 'New Unity games are made in the new console: ', h('a', { href: '/studio/' }, 'Games › Create game'), '. This page is kept for the older projects.'));
     el.append(h('div', { class: 'steps' }, STEPS.map((t, i) => h('span', { class: i === s.step ? 'on' : '' }, `${i + 1}. ${t}`))));
     const body = [basics, engine, docs, review][s.step]();
     el.append(h('div', { class: 'panel' }, body));

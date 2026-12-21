@@ -1,10 +1,11 @@
 import type { StudioConfig } from '../config.js';
 import { buildVelocity, forecast, progressOf, type Burn, type DoneTask, type Forecast, type PlanTask, type Size, type VelocityTable } from './forecast.js';
-import type { GanttRow } from './render.js';
 
 export interface IssueRow { id: string; identifier?: string; title: string; status: string; assigneeAgentId?: string | null; labels?: { name: string }[]; blockedBy?: { id?: string; identifier?: string }[]; startedAt?: string | null; completedAt?: string | null }
 export interface AgentDept { id: string; metadata?: { studio?: { department?: string; project?: string } } | null }
 
+/** One task as the console's timeline shows it. */
+export interface GanttRow { id: string; title: string; department: string; status: string }
 export interface ForecastView { forecast: Forecast; rows: GanttRow[]; velocity: VelocityTable; burn: Burn; open: number; done: number; historyEstimates: number }
 
 const sizeOf = (i: IssueRow): Size => { const l = (i.labels ?? []).map((x) => x.name.toLowerCase()).find((n) => /^size-[sml]$/.test(n)); return (l ? l.slice(-1).toUpperCase() : 'M') as Size; };

@@ -24,6 +24,10 @@ export interface Runtime {
 export type Message = { id: string; at: string; text: string; revision?: number };
 export interface Control {
   id: string; running: boolean; revision: number; messages: Message[]; grants: string[]; pausedAgents: string[];
+  /** Cards the Client holds: they get no new run until released. */
+  hold?: string[];
+  /** Card -> when the Client released it from park (ms). A card parked before that time runs again. */
+  unpark?: Record<string, number>;
 }
 export type Evidence = {
   identifier: string; branch?: string; cwd?: string; head?: string; base?: string;
@@ -35,6 +39,8 @@ export type Evidence = {
   streak?: { key: string; count: number };
   /** Why the card is parked (shown in the console and Reports/ops). */
   parkedWhy?: string;
+  /** when the card was parked (ms), to compare with a Client unpark */
+  parkedOn?: number;
 };
 export interface State {
   phase: number; planned: number; responses: Message[]; issued: Record<string, string>;

@@ -14,11 +14,14 @@ Unity {{UNITY_VERSION}} game built by AI Studio. The Unity project is `{{UNITY}}
   put your notes in the issue comment. The studio records history in ROOT/{{REPORTS}}/ itself.
 - Gameplay numbers are data. Every code change comes with an EditMode test; every visual change with a screenshot.
 - Commit your work with a message that starts with the issue identifier. No secrets in files.
+- Unity and Blender run headless only (batch mode / background). Never open an editor window; only the Client opens Unity, when they want to.
 
 ## Commands (run from the repo root of your worktree)
 - Tests: `{{TEST}}`
 - Playthrough + screenshots: `{{PLAYTHROUGH}}`
 - One screenshot of a scene: `node tools/studio-unity.mjs shot <Assets/.../Scene.unity> <out.png>`
+- Blender (headless): `node tools/studio-blender.mjs render <file.blend> <out.png>` · `turntable <file.blend> <dir>` (front/side/back/3-4)
+  · `export <file.blend> <out.fbx|.glb>` · `run <script.py> [-- args]`. Set BLENDER if it is not found.
 
 ## Shared folders outside the repo (ROOT = the folder holding this repo)
 - ROOT/{{MODELING}}/References, /3D, /Animation: art sources, exports and previews
@@ -26,4 +29,4 @@ Unity {{UNITY_VERSION}} game built by AI Studio. The Unity project is `{{UNITY}}
 - ROOT/{{SCREENSHOTS}}/: playthrough and task screenshots
 
 ## MCP
-See .mcp.json. UnityMCP needs the Editor open on {{UNITY}} with the MCP for Unity package; check it in the console (Projects > MCP).
+Optional. See .mcp.json. UnityMCP works only while the Client has the Editor open on {{UNITY}} with the MCP for Unity package: never rely on it, the tools above do the work headless.
