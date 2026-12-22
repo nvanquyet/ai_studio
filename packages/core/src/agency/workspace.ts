@@ -189,6 +189,9 @@ export async function checkAndMerge(r: Runtime, issue: Issue, e: Evidence, brief
         // a second FAIL parks the card instead of merging broken work or looping. Documents only: accepted as debt.
         e.reviewFails = (e.reviewFails ?? 0) + 1;
         const verdictFail = /^Error: Review fail/.test(String(err));
+        // Visual deliverables (images, scenes, models, animation, UI) never merge on CONCERNS: a fake picture is the product failing.
+        const visual = files.some((f) => /\.(png|jpe?g|gif|webp|fbx|blend|prefab|unity|anim)$/i.test(f)) || labels.some((l) => /animation|visual|scene|model|ui|art|redo/i.test(l));
+        if (!verdictFail && visual && !docsOnly) { if (e.reviewFails >= 2) throw new Park('Visual review concerns twice: ' + String(err).replace(/^Error: /, '').slice(0, 1500)); throw new Correction(String(err)); }
         if (!verdictFail || docsOnly) checks.review = 'ACCEPTED WITH DEBT after ' + e.reviewFails + ' review round(s). Open findings: ' + String(err).slice(0, 2500);
         else if (e.reviewFails >= 2) throw new Park('Independent review failed twice: ' + String(err).replace(/^Error: /, '').slice(0, 1500));
         else throw new Correction(String(err));

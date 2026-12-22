@@ -26,10 +26,12 @@ const quotaError = QUOTA_ERROR;
 export function resetFrom(text: string, base: number): number | undefined {
   const rel = /resets?\s+in\s+(?:(\d+)\s*d[a-z]*\s*)?(?:(\d+)\s*h[a-z]*\s*)?(?:(\d+)\s*m[a-z]*\s*)?(?:(\d+)\s*s)?/i.exec(text);
   if (rel && (rel[1] || rel[2] || rel[3] || rel[4])) return base + ((+(rel[1] ?? 0)) * 86400 + (+(rel[2] ?? 0)) * 3600 + (+(rel[3] ?? 0)) * 60 + (+(rel[4] ?? 0))) * 1000;
-  const abs = /(?:try again at|resets?(?:\s+at)?)\s+(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m/i.exec(text);
+  const abs = /(?:try again at|resets?(?:\s+at)?)\s+(?:([A-Za-z]{3})[a-z]*\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m/i.exec(text);
   if (abs) {
-    const d = new Date(base); d.setHours((+abs[1]! % 12) + (abs[3]!.toLowerCase() === 'p' ? 12 : 0), +(abs[2] ?? 0), 0, 0);
-    if (d.getTime() <= base) d.setDate(d.getDate() + 1);
+    const d = new Date(base);
+    if (abs[1]) { const mon = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'].indexOf(abs[1].toLowerCase()); if (mon >= 0) d.setFullYear(+abs[3]!, mon, +abs[2]!); }
+    d.setHours((+abs[4]! % 12) + (abs[6]!.toLowerCase() === 'p' ? 12 : 0), +(abs[5] ?? 0), 0, 0);
+    if (!abs[1] && d.getTime() <= base) d.setDate(d.getDate() + 1);
     return d.getTime();
   }
   return undefined;

@@ -10,6 +10,9 @@ describe('resetFrom', () => {
     expect(resetFrom('try again at 8:17 PM.', base)).toBe(new Date(2026, 11, 20, 20, 17).getTime());
     expect(resetFrom('You hit your limit, resets 12:30pm', base)).toBe(new Date(2026, 11, 21, 12, 30).getTime());
   });
+  it('reads a dated reset', () => {
+    expect(resetFrom('try again at Dec 22nd, 2026 2:46 AM.', base)).toBe(new Date(2026, 11, 22, 2, 46).getTime());
+  });
   it('gives nothing when the message has no time', () => {
     expect(resetFrom('rate limit hit', base)).toBeUndefined();
   });
